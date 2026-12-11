@@ -1,0 +1,7 @@
+[package]
+name = "mslcheck"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+mtld3d-core = { path = "../../third_party/mtld3d/windows/core" }
+[workspace]

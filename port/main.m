@@ -1,0 +1,272 @@
+// Caesar IV on the Mac: loads the game's data, binds its Windows imports to our functions, runs its own entry point
+// on the main thread, and owns the window and its input.
+#import <AppKit/AppKit.h>
+#include <math.h>
+#import <QuartzCore/QuartzCore.h>
+#include <execinfo.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "port.h"
+#include "pe_loader.h"
+void eh32_standalone_init(void);
+void port_d3d_init(void); void port_xml_init(void); void port_script_init(void);
+
+// ---- logging
+static FILE *logf_;
+void port_log(const char *f, ...) {
+    char b[4000]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a);
+    size_t n = strlen(b); while (n && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
+    fprintf(stderr, "[port] %s\n", b); if (logf_) fprintf(logf_, "%s\n", b), fflush(logf_);
+}
+int port_trace(const char *t) {
+    static const char *e = (const char *)1; if (e == (const char *)1) e = getenv("TRACE");
+    if (!e) return 0; if (!strcmp(e, "all")) return 1;
+    for (const char *p = e; (p = strstr(p, t)); p++) if ((p == e || p[-1] == ',') && (!p[strlen(t)] || p[strlen(t)] == ',')) return 1;
+    return 0;
+}
+void port_backtrace(void) {                    // lifted functions keep their names, so the host's stack is the guest's
+    void *f[400]; int n = backtrace(f, 400), shown = 0; char **s = backtrace_symbols(f, n);
+    for (int i = 1; i < n && shown < 40; i++) { char *p = strstr(s[i], "sub_"); if (!p) p = strstr(s[i], "0x"), p = p ? strchr(p, ' ') : s[i]; fprintf(stderr, "    %s\n", p ? p : s[i]); shown++; }
+    free(s);
+}
+static void crashed(int sig, siginfo_t *si, void *u) {
+    static volatile int once; if (once++) _exit(9);
+    uint64_t a = (uint64_t)si->si_addr, g = a - RECOMP_MEM_BASE;
+    fprintf(stderr, "[port] signal %d at %p%s%08llX in sub_%08X (last import %s)\n  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", sig, si->si_addr, g >> 32 ? ", not guest: " : ", guest address ", g >> 32 ? 0 : g, g_cur_func, g_cur_import ? g_cur_import : "-", g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi);
+    port_backtrace(); _exit(9);
+}
+void port_unimplemented(const char *n) {
+    fprintf(stderr, "[port] %s is not written yet; arguments %08X %08X %08X %08X %08X %08X\n", n, A32(0), A32(1), A32(2), A32(3), A32(4), A32(5)); port_backtrace();
+}
+
+// ---- code addresses outside the shim range: a catch block's continuation, or one of the wrapper's own import thunks
+static const struct { uint32_t slot; const char *name; } HOOK[] = {
+#include "../tools/host/hooks.inc"
+}, IMPORT[] = {
+#include "../tools/host/imports.inc"
+};
+recomp_func_t port_lookup(uint32_t va) {
+    for (size_t i = 0; i < sizeof HOOK / sizeof *HOOK; i++) if (HOOK[i].slot == va) { uint32_t s = hle_resolve(strchr(HOOK[i].name, '!') + 1); return s ? recomp_lookup_import(s) : NULL; }
+    if (recomp_eh_jump_hook) recomp_eh_jump_hook(va);        // does not return if a live body continues there
+    fprintf(stderr, "[port] call to %08X, which is no function, from sub_%08X\n", va, g_cur_func); port_backtrace();
+    return NULL;
+}
+
+// ---- thread-local variables: fs:[2Ch] -> { block }, a copy of the game's .tls section (its index at D1A508 is 0)
+void port_thread_tib(uint32_t tib) {
+    static uint32_t main_block; uint32_t a = hle_va(hle_alloc(8)), b = hle_va(hle_alloc(256));
+    if (!main_block) main_block = b; else memcpy(hle_ptr(b), hle_ptr(0xD2B000), 0x11);   // the main thread's comes before the image: load_game fills it
+    MEM32(a) = b; MEM32(tib + 0x2C) = a;
+}
+
+// ---- the translated DLLs
+static uint32_t dll_base[16];
+uint32_t port_proc_address(uint32_t base, uint32_t name) {
+    char ord[16]; const char *n = name < 0x10000 ? (snprintf(ord, sizeof ord, "#%u", name), ord) : hle_ptr(name);
+    for (int i = 0; port_dlls[i].name; i++) if (dll_base[i] == base) for (const port_export_t *x = port_dlls[i].exports; x->name; x++) if (!strcmp(x->name, n)) return x->va;
+    return 0;
+}
+static uint32_t dll_symbol(const char *dll, const char *n) {
+    for (int i = 0; port_dlls[i].name; i++) if (!strcasecmp(port_dlls[i].name, dll)) for (const port_export_t *x = port_dlls[i].exports; x->name; x++) if (!strcmp(x->name, n)) return x->va;
+    return 0;
+}
+uint32_t port_export(const char *n) { for (int i = 0; port_dlls[i].name; i++) { uint32_t v = dll_symbol(port_dlls[i].name, n); if (v) return v; } return 0; }
+static uint32_t dll_import(const char *n) {              // the C runtime's variables are data, not functions
+    static uint32_t d; if (strcmp(n, "_adjust_fdiv")) { uint32_t v = port_export(n); return v ? v : hle_resolve_or_stub(n); }       // translated DLLs also import each other
+    if (!d) d = hle_va(hle_alloc(16)), MEM32(d) = 0; return d;
+}
+static void load_dlls(void) {
+    for (int i = 0; port_dlls[i].name; i++) {
+        pe_image img; char g[300]; if (recomp_pe_map(port_dlls[i].path, &img)) hle_fatal("cannot load %s", port_dlls[i].path);
+        dll_base[i] = img.base; snprintf(g, sizeof g, "C:\\game\\%s.dll", port_dlls[i].name);
+        hle_module_add(g, img.base, img.resource_rva, img.resource_size, 0); recomp_pe_bind(&img, dll_import);
+        uint32_t a[3] = { img.base, 1, 1 }; uint32_t ok = hle_call_guest(img.entry, 3, a);
+        port_log("%s at %08X, DllMain %s", port_dlls[i].name, img.base, ok ? "ok" : "FAILED");
+    }
+}
+
+// ---- the game image: its sections lie in the file as they do in memory; the wrapper's code after them is left out
+static void load_game(const char *path) {
+    enum { BASE = 0x400000, GAME_END = 0xdcd000, SPAN = 0xefd000 };
+    if (hle_vm_reserve(BASE, SPAN) != BASE) hle_fatal("0x400000 is taken");
+    FILE *f = fopen(path, "rb"); if (!f) hle_fatal("cannot open %s", path);
+    fread(hle_ptr(BASE), 1, GAME_END - BASE, f);
+    fseek(f, 0xed5000, SEEK_SET); fread(hle_ptr(0x12d5000), 1, 0x3000, f);        // the resource directory in use
+    fseek(f, 0xb41000, SEEK_SET); fread(hle_ptr(0xf41000), 1, 0x3000, f); fclose(f);
+    memcpy(hle_ptr(MEM32(MEM32(g_fs_base + 0x2C))), hle_ptr(0xD2B000), 0x11);
+    hle_module_add("C:\\game\\CaesarIV.exe", BASE, 0x12d5000 - BASE, 0x2360, 1);
+    int own = 0, dll = 0, none = 0;
+    for (size_t i = 0; i < sizeof IMPORT / sizeof *IMPORT; i++) {
+        char d[64]; const char *n = strchr(IMPORT[i].name, '!'); snprintf(d, sizeof d, "%.*s", (int)(n - IMPORT[i].name), IMPORT[i].name); n++;
+        uint32_t v = dll_symbol(d, n); if (v) dll++; else if ((v = hle_resolve(n))) own++; else { v = hle_resolve_or_stub(n); none++; if (port_trace("imports")) port_log("no %s", IMPORT[i].name); }
+        MEM32(IMPORT[i].slot) = v;
+    }
+    port_log("imports: %d served here, %d by translated DLLs, %d not written yet", own, dll, none);
+}
+
+// ---- the window: one game pixel is one pixel of the screen, so on a Retina display the window is half as many points
+int port_screen_w, port_screen_h;
+static double scale(void);
+@interface GameView : NSView @end
+@implementation GameView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+@end
+@interface GameWindow : NSWindow @end
+@implementation GameWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+static NSWindow *win; static GameView *view; static int full; static uint32_t win_h; static int closing;
+@interface GameDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate> @end
+@implementation GameDelegate
+- (BOOL)windowShouldClose:(id)s { closing = 1; return NO; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { closing = 1; return NSTerminateCancel; }
+@end
+void *port_view(uint32_t hwnd) {                  // the NSView for a guest window, made on first use
+    if (win) return (__bridge void *)view;
+    int l = 0, t = 0, r = port_screen_w, b = port_screen_h; hle_window_screen_rect(hwnd, &l, &t, &r, &b);
+    if (r - l < 64 || b - t < 64) r = l + port_screen_w, b = t + port_screen_h;
+    win_h = hwnd;
+    win = [[GameWindow alloc] initWithContentRect:NSMakeRect(0, 0, (r - l) / scale(), (b - t) / scale()) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+    static GameDelegate *d; d = [GameDelegate new]; win.delegate = d; NSApp.delegate = d;
+    win.title = @"Caesar IV"; win.releasedWhenClosed = NO; win.acceptsMouseMovedEvents = YES; win.backgroundColor = NSColor.blackColor;
+    view = [[GameView alloc] initWithFrame:NSMakeRect(0, 0, (r - l) / scale(), (b - t) / scale())]; view.wantsLayer = YES; NSView *back = [[NSView alloc] initWithFrame:view.frame]; back.wantsLayer = YES; back.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack); win.contentView = back; [back addSubview:view];
+    [win center]; [win makeFirstResponder:view]; if (getenv("BEHIND")) [win orderBack:nil]; else if (getenv("INPUT") || getenv("SHOT")) [win orderFrontRegardless]; else { [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
+    port_log("window %d x %d for hwnd %08X", r - l, b - t, hwnd);
+    return (__bridge void *)view;
+}
+static double scale(void) { double s = (win ? win.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor); return s > 0 ? s : 1; }
+static int quiet(void) { return getenv("INPUT") || getenv("SHOT"); }          // a test: don't take the keyboard from the user
+static void fit_window(void) {                    // follow the guest: its window's size, or the whole screen with the picture centred
+    static int was; int l, t, r, b; if (!win || !hle_window_screen_rect(win_h, &l, &t, &r, &b)) return;
+    double k = scale(); NSSize s = NSMakeSize((r - l) / k, (b - t) / k); if (r - l < 64 || b - t < 64) return;
+    if (full != was) {
+        was = full; win.styleMask = full ? NSWindowStyleMaskBorderless : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+        NSApp.presentationOptions = full ? NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock : NSApplicationPresentationDefault;
+        [win makeFirstResponder:view]; view.frame = NSZeroRect; if (getenv("BEHIND")) [win orderBack:nil];
+    }
+    NSRect scr = win.screen ? win.screen.frame : NSScreen.mainScreen.frame;
+    if (full && !NSEqualRects(win.frame, scr)) [win setFrame:scr display:YES];
+    if (NSEqualSizes(view.frame.size, s)) return;
+    if (!full) { [win setContentSize:s]; [win center]; }
+    NSSize c = win.contentView.bounds.size; view.frame = NSMakeRect(floor((c.width - s.width) / 2), floor((c.height - s.height) / 2), s.width, s.height); port_log("picture %d x %d, %s", r - l, b - t, full ? "full screen" : "in a window");
+}
+void port_fullscreen(int on) { full = on && !getenv("WINDOWED"); fit_window(); }
+
+// ---- input: Mac events become the messages Windows would send
+static const uint8_t VK[128] = {                  // Mac key code -> virtual key (US layout positions)
+    [0]='A',[1]='S',[2]='D',[3]='F',[4]='H',[5]='G',[6]='Z',[7]='X',[8]='C',[9]='V',[11]='B',[12]='Q',[13]='W',[14]='E',[15]='R',[16]='Y',[17]='T',[18]='1',[19]='2',[20]='3',[21]='4',[22]='6',[23]='5',
+    [24]=0xBB,[25]='9',[26]='7',[27]=0xBD,[28]='8',[29]='0',[30]=0xDD,[31]='O',[32]='U',[33]=0xDB,[34]='I',[35]='P',[36]=0x0D,[37]='L',[38]='J',[39]=0xDE,[40]='K',[41]=0xBA,[42]=0xDC,[43]=0xBC,[44]=0xBF,[45]='N',[46]='M',[47]=0xBE,
+    [48]=9,[49]=32,[50]=0xC0,[51]=8,[53]=27,[65]=0x6E,[67]=0x6A,[69]=0x6B,[75]=0x6F,[76]=0x0D,[78]=0x6D,[82]=0x60,[83]=0x61,[84]=0x62,[85]=0x63,[86]=0x64,[87]=0x65,[88]=0x66,[89]=0x67,[91]=0x68,[92]=0x69,
+    [96]=0x74,[97]=0x75,[98]=0x76,[99]=0x72,[100]=0x77,[101]=0x78,[103]=0x7A,[109]=0x79,[111]=0x7B,[114]=0x2D,[115]=0x24,[116]=0x21,[117]=0x2E,[118]=0x73,[119]=0x23,[120]=0x71,[121]=0x22,[122]=0x70,[123]=0x25,[124]=0x27,[125]=0x28,[126]=0x26 };
+static const uint8_t SC[256] = {                  // virtual key -> PC scan code
+    [27]=1,['1']=2,['2']=3,['3']=4,['4']=5,['5']=6,['6']=7,['7']=8,['8']=9,['9']=10,['0']=11,[0xBD]=12,[0xBB]=13,[8]=14,[9]=15,['Q']=16,['W']=17,['E']=18,['R']=19,['T']=20,['Y']=21,['U']=22,['I']=23,['O']=24,['P']=25,[0xDB]=26,[0xDD]=27,[13]=28,[0xA2]=29,
+    ['A']=30,['S']=31,['D']=32,['F']=33,['G']=34,['H']=35,['J']=36,['K']=37,['L']=38,[0xBA]=39,[0xDE]=40,[0xC0]=41,[0xA0]=42,[0xDC]=43,['Z']=44,['X']=45,['C']=46,['V']=47,['B']=48,['N']=49,['M']=50,[0xBC]=51,[0xBE]=52,[0xBF]=53,[0xA1]=54,[0x6A]=55,[0xA4]=56,[32]=57,
+    [0x70]=59,[0x71]=60,[0x72]=61,[0x73]=62,[0x74]=63,[0x75]=64,[0x76]=65,[0x77]=66,[0x78]=67,[0x79]=68,[0x24]=71,[0x26]=72,[0x21]=73,[0x6D]=74,[0x25]=75,[0x27]=77,[0x6B]=78,[0x23]=79,[0x28]=80,[0x22]=81,[0x2D]=82,[0x2E]=83,[0x7A]=87,[0x7B]=88 };
+static void mouse(uint32_t msg, NSEvent *e) {
+    NSPoint p = [view convertPoint:e.locationInWindow fromView:nil]; int l = 0, t = 0, r, b; hle_window_screen_rect(win_h, &l, &t, &r, &b);
+    hle_input_mouse(msg, l + (int)(p.x * scale()), t + (int)(p.y * scale()));
+}
+static void flags(NSEvent *e) {
+    static NSUInteger was; NSUInteger now = e.modifierFlags; static const struct { NSUInteger m; uint8_t vk; } M[] = { { NSEventModifierFlagShift, 0xA0 }, { NSEventModifierFlagControl, 0xA2 }, { NSEventModifierFlagOption, 0xA4 } };
+    for (int i = 0; i < 3; i++) if ((was ^ now) & M[i].m) { hle_input_key((now & M[i].m) != 0, M[i].vk, SC[M[i].vk]); static const uint8_t G[] = { 0x10, 0x11, 0x12 }; hle_input_key_state(G[i], (now & M[i].m) != 0); }
+    was = now;
+}
+// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame key vk", in game pixels. They are posted as Mac events
+// and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart.
+extern uint32_t port_frames; enum { SCRIPTED = 4242 };
+static void post_mouse(NSEventType ty, int x, int y) { double k = scale(); [NSApp postEvent:[NSEvent mouseEventWithType:ty location:[view convertPoint:NSMakePoint(x / k, y / k) toView:nil] modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO]; }
+static void post_key(int vk, int down) { unsigned short c = 0; while (c < 127 && VK[c] != vk) c++; [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:c] atStart:NO]; }
+static void scripted(const char *s) {
+    static size_t at; static int up, x, y, kind; int n; unsigned f; char w[16];       // kind: 0 key, 1 left, 2 right
+    if (up && port_frames > (uint32_t)up) { if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else post_key(x, 0); up = 0; return; }
+    if (up || !s[at] || sscanf(s + at, " %u %15s%n", &f, w, &n) < 2 || port_frames < f) return;
+    if (!strcmp(w, "key")) { sscanf(s + at + n, "%d", &x); post_key(x, 1); kind = 0; up = (int)port_frames + 4; }
+    else { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); if (strcmp(w, "move")) { kind = w[0] == 'r' ? 2 : 1; post_mouse(kind == 1 ? NSEventTypeLeftMouseDown : NSEventTypeRightMouseDown, x, y); up = (int)port_frames + 4; } }
+    port_log("input at frame %u: %s", port_frames, w); const char *q = strchr(s + at, ';'); at = q ? (size_t)(q + 1 - s) : strlen(s);
+}
+static void pump(void) {
+    if (!pthread_main_np()) return;
+    @autoreleasepool {
+        fit_window(); const char *script = getenv("INPUT"); if (script && win) scripted(script);
+        for (NSEvent *e; (e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES]); ) {
+            if (script && e.timestamp != SCRIPTED) { if (e.type == NSEventTypeAppKitDefined || e.type == NSEventTypeSystemDefined) [NSApp sendEvent:e]; continue; }
+            BOOL in = win && e.window == win && NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], view.bounds);
+            switch (e.type) {
+            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: if (win && e.window == win) mouse(0x200, e); break;
+            case NSEventTypeLeftMouseDown: if (in) mouse(0x201, e); break;
+            case NSEventTypeLeftMouseUp: if (win && e.window == win) mouse(0x202, e); break;
+            case NSEventTypeRightMouseDown: if (in) mouse(0x204, e); break;
+            case NSEventTypeRightMouseUp: if (win && e.window == win) mouse(0x205, e); break;
+            case NSEventTypeOtherMouseDown: if (in) mouse(0x207, e); break;
+            case NSEventTypeOtherMouseUp: if (win && e.window == win) mouse(0x208, e); break;
+            case NSEventTypeScrollWheel: { static double acc; acc += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 4 : e.scrollingDeltaY * 120; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; } break; }
+            case NSEventTypeKeyDown: case NSEventTypeKeyUp: {
+                if (e.modifierFlags & NSEventModifierFlagCommand) break;      // Cmd-Q and friends are the Mac's
+                uint8_t v = e.keyCode < 128 ? VK[e.keyCode] : 0; if (v) hle_input_key(e.type == NSEventTypeKeyDown, v, SC[v]);
+                continue; }                                                   // not to AppKit: it would beep
+            case NSEventTypeFlagsChanged: flags(e); break;
+            default: break;
+            }
+            [NSApp sendEvent:e];
+        }
+    }
+    if (closing) { closing = 0; uint32_t h = win_h ? win_h : hle_first_hwnd(); if (h) hle_post_message(h, 0x10, 0, 0); }
+    const char *shot = getenv("QUIT_AFTER"); static double t0; double now = CACurrentMediaTime(); if (!t0) t0 = now;
+    if (shot && now - t0 > atof(shot)) { port_log("QUIT_AFTER reached"); hle_exit(0); }
+}
+void port_pump(void) { pump(); }
+
+// ---- user32 calls that also change the Mac window; the originals are the next ones registered under the name
+uint32_t hle_resolve_nth(const char *name, int nth);
+static void next_shim(const char *n) { uint32_t v = hle_resolve_nth(n, 1); if (!v) hle_fatal("no second %s", n); recomp_lookup_import(v)(); }
+static void u_ShowWindow(void) { uint32_t h = A32(0), show = A32(1); next_shim("ShowWindow"); if (show && !hle_window_parent(h) && !win) port_view(h); if (win && h == win_h) { if (show) [win orderFront:nil]; else [win orderOut:nil]; } }
+static void u_ShowCursor(void) { next_shim("ShowCursor"); static int hidden; int want = !hle_cursor_shown(); if (want != hidden) { hidden = want; want ? [NSCursor hide] : [NSCursor unhide]; } }
+static void u_MessageBoxA(void) {
+    char t[2000], c[200]; snprintf(t, sizeof t, "%s", ASTR(1) ? ASTR(1) : ""); snprintf(c, sizeof c, "%s", ASTR(2) ? ASTR(2) : "Caesar IV");
+    port_log("MessageBox: %s: %s", c, t);
+    uint32_t type = A32(3) & 15, r = type == 4 ? 6 : type == 3 ? 6 : 1;
+    if (!getenv("NO_DIALOGS")) @autoreleasepool { NSAlert *a = [NSAlert new]; a.messageText = @(c); a.informativeText = @(t) ?: @""; [a addButtonWithTitle:type >= 3 ? @"Yes" : @"OK"]; if (type) [a addButtonWithTitle:type >= 3 ? @"No" : @"Cancel"]; if ([a runModal] != NSAlertFirstButtonReturn) r = type >= 3 ? 7 : 2; }
+    RET(r, 4);
+}
+static void u_LoadLibraryA(void) {                          // a translated library under any extension; Miles plug-ins without a translation are absent
+    const char *n = ASTR(0) ? ASTR(0) : "", *b = n; for (const char *p = n; *p; p++) if (*p == '\\' || *p == '/') b = p + 1; const char *e = strrchr(b, '.'); size_t z = e ? (size_t)(e - b) : strlen(b);
+    for (int i = 0; port_dlls[i].name; i++) if (strlen(port_dlls[i].name) == z && !strncasecmp(port_dlls[i].name, b, z)) RET(dll_base[i], 1);
+    if (e && (!strcasecmp(e, ".asi") || !strcasecmp(e, ".m3d") || !strcasecmp(e, ".flt"))) { hle_set_last_error(126); RET(0, 1); }
+    next_shim("LoadLibraryA");
+}
+const win32hle_shim port_user[] = { { "LoadLibraryA", u_LoadLibraryA }, { "ShowWindow", u_ShowWindow }, { "ShowCursor", u_ShowCursor }, { "MessageBoxA", u_MessageBoxA }, { 0, 0 } };
+
+// ---- start
+static void on_exit_(int code) { port_log("exit %d", code); }
+char port_root[1024];
+int main(int argc, char **argv) {
+    realpath(".", port_root);
+    setvbuf(stdout, 0, _IOLBF, 0); logf_ = fopen("work/port/port.log", "w");
+    @autoreleasepool {
+        [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
+        [NSApp finishLaunching];
+    }
+    struct sigaction sa = { 0 }; sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_ONSTACK; static char alt[1 << 20]; stack_t ss = { alt, sizeof alt, 0 }; sigaltstack(&ss, 0);
+    int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT }; for (int i = 0; i < 6; i++) sigaction(sigs[i], &sa, 0);
+    hle_mem_init(); win32hle_trace = port_trace("calls");
+    NSScreen *scr = NSScreen.mainScreen; port_screen_w = (int)(scr.frame.size.width * scr.backingScaleFactor), port_screen_h = (int)(scr.frame.size.height * scr.backingScaleFactor); if (port_screen_w < 800) port_screen_w = 1280, port_screen_h = 800;
+    const char *sz = getenv("SIZE"); if (sz) sscanf(sz, "%dx%d", &port_screen_w, &port_screen_h);
+    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
+    for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) win32hle_register(ours[i]);
+    for (size_t i = 0; i < sizeof theirs / sizeof *theirs; i++) win32hle_register(theirs[i]);
+    port_d3d_init(); port_xml_init(); port_script_init(); hle_dsound_register_com(); eh32_standalone_init();
+    hle_set_drive('c', "original"); mkdir("work/port/user", 0755); hle_set_overlay("original", "work/port/user");   // the game's own files are never written
+    char cwd[1024]; realpath("original/game", cwd); char args[500] = "\"C:\\game\\CaesarIV.exe\""; for (int i = 1; i < argc; i++) strlcat(args, " ", sizeof args), strlcat(args, argv[i], sizeof args);
+    hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
+    mach_enter();
+    load_dlls(); load_game("work/lift/C4l.exe"); chdir(cwd);
+    hle_call_guest(0x6AC89F, 0, NULL);            // the game's C runtime start, which calls WinMain
+    port_log("the entry point returned"); return 0;
+}

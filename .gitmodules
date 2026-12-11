@@ -1,0 +1,6 @@
+[submodule "third_party/mtld3d"]
+	path = third_party/mtld3d
+	url = https://github.com/athei/mtld3d.git
+[submodule "third_party/pcrecomp"]
+	path = third_party/pcrecomp
+	url = https://github.com/sp00nznet/pcrecomp.git

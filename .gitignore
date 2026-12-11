@@ -1,0 +1,15 @@
+# Private: the game itself, and everything generated from it. Never commit these.
+/original/
+/work/
+*.exe
+*.dll
+*.asi
+*.ssa
+
+# Local tools and caches
+/.codegraph/
+/.claude/settings.local.json
+__pycache__/
+*.pyc
+target/
+.DS_Store

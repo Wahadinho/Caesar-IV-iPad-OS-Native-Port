@@ -1,0 +1,33 @@
+# Caesar IV native Mac port
+
+State: the main menu works. Results, known gaps and build steps: `docs/main-menu-results.md`. Earlier phase: `docs/feasibility-results.md`.
+
+## Layout
+
+| Folder | What | Rules |
+|---|---|---|
+| `tools/` | Our own code: lifting scripts, tests, the test host | Edit here |
+| `port/` | Our own code: the Mac side (window, Direct3D, sound, text, missing Windows calls) | Edit here |
+| `third_party/` | pcrecomp (x86 to C translator, MIT) and mtld3d (Direct3D 9 on Metal, zlib) | Keep unmodified; put changes in our own files |
+| `original/` | The GOG game files, C# scenario scripts included | Read-only, private |
+| `work/` | Generated: translated game code, objects, logs, Python venv | Never edit by hand, private |
+
+## Run and test
+
+- `port/play.sh` plays with sound and no time limit. `port/go.sh` builds, then runs for `T` seconds (default 60); `port/run.sh` only runs.
+- Test without disturbing the user: `BEHIND=1 NO_DIALOGS=1 T=20 INPUT="200 key 27; 500 key 27; 900 click 640 491" SHOT=1400 port/go.sh`. `INPUT` is frame, action, game pixels, and also mutes the sound. `SHOT` writes `work/port/shot-01400.bmp`.
+- Fixes to the original game's own bugs go in `tools/patch_game.py`, then retranslate.
+
+## Git
+
+- `original/` and `work/` are ignored and must stay so: they hold the game and code translated from it. Don't paste translated functions into other files either.
+- `third_party/` projects are submodules pinned to the versions we tested. After cloning: `git submodule update --init`.
+
+## CodeGraph
+
+This project is indexed (`.codegraph/` exists). The index covers `tools/`, `port/`, `third_party/`, the game's C# scripts, and any new source folder. `work/` is left out in `codegraph.json`, because it holds millions of lines of machine-translated code.
+
+- For "how does X work" or "where is X" questions, spawn an Explore agent and tell it to use `codegraph_explore` first, with `projectPath` set to this folder's absolute path. Don't call `codegraph_explore` or `codegraph_context` in the main session.
+- In the main session, use only the targeted lookups: `codegraph query`, `node`, `callers`, `callees` and `impact`, as MCP tools if available, otherwise in the shell. Run `impact` before changing a shared symbol.
+- For translated game functions, use `grep` in `work/lift/gen2/` for `sub_<ADDRESS>` (8 uppercase hex digits).
+- If results look out of date, run `codegraph sync`.
