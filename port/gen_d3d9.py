@@ -67,7 +67,7 @@ for kind, (file, rname, spec) in SPEC.items():
             else: pre.append(f'void *o{i} = NULL; uint32_t g{i} = A32({i});'); call.append(f'g{i} ? &o{i} : NULL'); post.append(f'if (g{i}) MEM32(g{i}) = (int32_t)r < 0 ? 0 : wrap(o{i}, {"tex_kind(o%d)" % i if a == "Ob" else "K_" + a[1:]});')
         n = len(args) + 1; c = f'(({rt} (*)({sig}))VT(self, {slot}))({", ".join(call)})'
         body = ' '.join(pre) + (f' {c}; uint32_t r = 0;' if res == 'v' else f' double d = {c}; uint32_t r = 0;' if res == 'f' else f' uint32_t r = {c};') + ' ' + ' '.join(post)
-        tail = f'fp_push_impl(g_st, &g_fp_top, d); RETV({n});' if res == 'f' else f'CHECK("{kind}.{name}", r); RET(r, {n});' if rr == 'i32' else f'RET(r, {n});'
+        tail = f'fp_push(d); RETV({n});' if res == 'f' else f'CHECK("{kind}.{name}", r); RET(r, {n});' if rr == 'i32' else f'RET(r, {n});'
         out.append(f'static void {fn}(void) {{ void *self = this_host(); {body} {tail} }}')
     tables.append(f'static const win32hle_shim V_{kind}[] = {{ {", ".join(ent)}, {{ 0, 0 }} }};')
 tables.append('static const win32hle_shim *const V_all[] = { ' + ', '.join(f'V_{k}' for k in SPEC) + ' };\nstatic const char *const K_name[] = { ' + ', '.join(f'"{k}"' for k in SPEC) + ' };')

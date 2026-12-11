@@ -1,0 +1,194 @@
+# Caesar IV native Mac port: playable game results
+
+Tested 11 December 2026 on an Apple M4 Max. This covers phase 3 of the plan, "A playable game". The phase before it is in [main-menu-results.md](main-menu-results.md).
+
+## Result: the game can be played
+
+You can start a mission, build, watch people move in, save, and load the save in a fresh start. The saved games that came with the installation load too. One step is still open: comparing the same save with the original game.
+
+Start it with `port/play.sh`.
+
+## Results
+
+| Check | Result |
+|---|---|
+| First mission, Arretium | Campaign map, briefing, tutorial texts and tips all work |
+| Building | Houses, a well and a dragged road appear, cost money and show on the map |
+| People | 280 move into four houses, and the tutorial moves on |
+| Saving and loading | City, money, date, population and unlocked buttons are all back after a restart |
+| Saved cities Caralis and Burdigala | Load and draw correctly; Caralis takes about 12 seconds |
+| Advisors, world map, overlay list, game menu | Open correctly. Five of the twelve advisor pages were looked at |
+| Return to the main menu, then load another city | Works |
+| Events | Rome asks for tribute. Bandits arrive, "Go there" shows them marching in formation, and the script gives them orders |
+| Longest run | 10 minutes of Caralis at fastest speed: 15 months, with a raid. No crash and no memory errors |
+| Speed in Caralis | About 52 frames a second, both at 1280x800 and at 3456x2234 |
+| "Best Graphics" preset | Draws the city with anti-aliasing and water reflections, at about 46 frames a second |
+| Game time | Follows the clock, not the frame rate: the same month is reached at 30 and at 60 frames a second |
+| Music in a city | Matches the game's own music file (waveform correlation 0.97, with city sounds mixed in) |
+
+The missions were started and played with scripted mouse clicks and keys, not by hand.
+
+Tests of the translation itself, on the faster build that is now played:
+
+| Test | Result |
+|---|---|
+| Exceptions, against Microsoft's own handler | 28,944 of 28,944 runs match |
+| Busiest functions, against the original machine code | 597 functions match: 446 of the game, 76 of Granny, 75 of D3DX. Ten more differ in ways that don't matter (see below) |
+| Functions that turn decimals into integers, after the fix below | 93 of 96 match; the other three differ in ways that don't matter |
+| The 38 scenario scripts, with a made-up game | All run 3,000 steps without an error |
+| Script state from six saved games, read and written again | Identical, byte for byte |
+
+## Trackpad
+
+| Gesture | Over the map | Over a list, message or panel |
+|---|---|---|
+| Two-finger slide | Moves the map; the ground stays under the fingers, and it glides on after a flick | Scrolls, a line for every 15 points |
+| Option + two-finger slide | Tilts the view (up and down) and turns it (sideways) | Scrolls |
+| Pinch | Zooms | |
+| Twist | Turns the view | |
+| Option-drag with one finger | Tilts and turns, like a drag with the right button | |
+
+What a slide does is settled when it begins, so letting go of Option halfway doesn't make the map jump. Tilting follows the game's own "invert" settings for the mouse.
+
+**The mouse works as it did before**: the wheel zooms or scrolls, right-drag turns the view, and the screen edges scroll. Two exceptions:
+
+- A Magic Mouse reports its slides exactly like a trackpad, so they now move the map, and it can't pinch. Switch the trackpad controls off to zoom with it.
+- Option-drag turns the view with a mouse as well. Before, Option made no difference.
+
+"Trackpad Controls" in the Caesar IV menu switches all of this off, and the choice is remembered. A slide then zooms, as it did before.
+
+The gestures are in `port/trackpad.c`. They move the game's own camera, so its limits and map edges still apply. The game's city screen knows which control is under the pointer, and that decides between map and list.
+
+| Check, with scripted gestures | Result |
+|---|---|
+| Slide of 200 pixels to the side | The ground near the middle of the view moves 200 to 211 pixels |
+| Slide, twist and pinch, there and back | The picture is identical again |
+| Pinch far past both limits, slide past the map's edge | Stops at the game's limits; the wheel carries on from there |
+| Help page and tutorial tips | Scroll, and the map stays put, also at the end of the text |
+| Controls in the side panel, and a message too short to scroll | Nothing moves |
+| Empty part of the side panel | Moves the map. The game counts this area as map; the wheel zooms there too |
+| Map beside an open message | Moves and zooms |
+| Pinch while the help is open | Ignored, also after closing it |
+| Option + slide against a right-drag | Same directions, and the same limits: 35 and 89 degrees |
+| Letting go of Option before the glide ends | The view keeps turning; the next slide moves the map |
+| All gestures with the city running, at normal and at fastest speed | The camera ends up in the same places as with the city paused |
+| Gestures while the game moves the camera (mini-map, reset button) | Ignored until the game is done |
+| Switched off and on again | Works, and the choice is stored |
+| The same mouse script with the controls off and on: wheel, right-drag, clicks, dragging, help text | Same pictures, apart from people walking |
+| Trackpad and mouse in turns, also a wheel right after a glide, with the memory checker on | Both work; no memory errors |
+
+**Not tried by hand yet:** speed, directions and glide need a try on a real trackpad. The scripted gestures skip the Mac's own gesture recognition.
+
+## What was added
+
+| Part | How it works now |
+|---|---|
+| Scenario scripts | `port/csharp.c` reads and runs the game's C# files directly. There is no .NET |
+| Script state in saved games | `port/nrbf.c` reads and writes the format .NET used, so saves should work in both versions. Loading one of ours in the original hasn't been tried |
+| The link between scripts and game | `port/script.c` |
+| Speed | Registers and floating-point values are kept in local variables (`port/lift.flags`, `port/patch_runtime.py`). Caralis went from 19 to about 52 frames a second, and loading from 67 to 12 seconds |
+
+## Bugs found on the way
+
+- **Random crash after a mission starts.** The game frees a text that its caller frees as well. Windows hides this mistake; here it damaged memory. Fixed in `port/misc.c`. Afterwards four mission starts and the ten-minute run showed no memory errors.
+- **Two missing instructions in D3DX.** The translator left them out in four places. `tools/lift_dll.py` now fills them in.
+- **Decimals that don't fit in an integer.** An x86 processor stores a fixed value in that case; the translation stored 0 or the nearest limit. Fixed for the whole game in `port/patch_runtime.py`.
+- **In the game's own scripts, left as they are.** When raiders have destroyed enough, the script orders them to "Retreat", which isn't one of the twelve orders the game knows. The game refuses it. Another script line changes a list while reading it. Both stop the script for one step, and it carries on at the next. The script stops the raid itself just before that, so the raiders should leave anyway.
+
+## Differences that don't matter
+
+- Leftover processor flags and status bits that no code reads.
+- The sign of "not a number" after 0 divided by 0.
+- A division by zero, where the original processor would stop with an error.
+- One D3DX function rounds its stored values toward zero for a moment, and ours rounds to nearest. For colours that is a difference of about 0.00000006.
+
+## How sure we are about the script link
+
+`RomeScriptInterfaces.dll` and `ScriptServer.dll`, which did this job on Windows, were not opened. Everything comes from the game program, the scripts and the saved games. That leaves a few points I concluded rather than read:
+
+- the number behind the message type `kLocalEventMessage` (0);
+- the position of some values that scripts read from the game;
+- what the original does when a script fails. Here the failed step is skipped and the next one runs.
+
+## Not checked
+
+- **The original game, side by side.** The pictures, the speed of game time and the course of a city haven't been compared. The original doesn't run on this Mac as it is, because Rosetta isn't installed.
+- **A whole mission**, from start to victory, and the campaign after it.
+- **Full screen with the faster build.** It worked before, and drawing at full size in a window works.
+- **Battles.** Bandits were watched on their march to the city, but not in a fight.
+
+## Known gaps
+
+- **Speed.** One processor core does almost all the work, so larger cities will probably be slower than Caralis.
+- **Keyboard.** Typed letters follow the US layout, for example in a save's name.
+- **Font.** The game asks for Palatino Linotype, which Macs don't have, and gets Palatino. Letters may be a little smaller than on Windows.
+- **Miles plug-ins.** 3D sound and effects plug-ins are reported as missing.
+- **55 Windows functions** are not written yet. The game stops with a clear message if it calls one. No run of the finished build did.
+- **Displays.** Moving the window between displays with different scaling hasn't been tried.
+
+## Build from scratch
+
+1. `work/venv/bin/python tools/patch_game.py`
+2. `work/venv/bin/python tools/run_lift.py work/lift/C4l.exe work/lift/functions.json work/lift/gen2`
+3. `port/lift_cc.sh work/lift/gen2 work/lift/fast -Ithird_party/pcrecomp/runtime/win32hle`
+4. For each of `granny2`, `d3dx9_29`, `mss32`, `mssmp3` and `binkw32`: `tools/lift_dll.py <dll> <name> <base>`, then `port/lift_cc.sh work/lift/dll/<name> work/lift/dll/<name>/fast`
+5. `port/go.sh`, which builds the rest and runs the game for 60 seconds
+
+After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/patch_runtime.py`, repeat steps 3 and 4. Both sides must agree on where registers are kept.
+
+## Tools for finding faults
+
+- `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup` and `trackpad` (see `port/main.m`). `TRACE=trackpad` logs what the camera does, and `TRACKPAD=0` or `1` overrules the menu's setting.
+- `HEAPCHECK=1 port/run.sh` reports memory that is used after it was freed, or freed twice.
+- `work/venv/bin/python tools/difftest_fast.py --pe work/lift/C4l.exe --gen work/lift/gen2 --cases 25 --seed 4 <address> ...` compares functions with the original machine code.
+- `tools/ehdiff.sh` compares exceptions with Microsoft's handler.
+- `tools/test_csharp.c` and `tools/test_nrbf.c` test the scripts and their saved state. How to build them is in their first lines.
+- `tools/vtable.py <name>` lists the virtual functions of a game class.
+
+## What the game uses
+
+Quiet fans are one of the two reasons for this port, so this matters as much as frames per second. Measured with `tools/measure.py` on an Apple M4 Max, in a hidden window of 1280x800 with medium graphics. 100% is one processor core.
+
+| Scene | Limit | Frames a second | Processor | Processor power | Graphics busy |
+|---|---|---|---|---|---|
+| Main menu | 60 | 60 | 7% | 0.15 W | 2% |
+| Small city ("port test") | none (display: 120) | 120 | 55% | 3.1 W | 29% |
+| Small city | 60 | 60 | 32% | 1.6 W | 14% |
+| Caralis | none (display: 120) | 60 | 117% | 5.4 W | 28% |
+| Caralis | 60 | 60 | 111% | 5.9 W | 29% |
+| Caralis | 30 | 30 | 55% | 3.2 W | 15% |
+
+The two limited Caralis rows were measured again with the build that has the trackpad controls.
+
+Where the main thread's time goes in Caralis:
+
+| Part | Share |
+|---|---|
+| The engine's renderer, preparing the picture (`sub_005BA4F0`) | 53%: 33 for working out what to draw, 12 for skeletons, 8 not identified |
+| The engine's renderer, drawing it (`sub_005BA080`) | 32%: 13 in D3DX, 6 in Direct3D calls |
+| People and their decisions (`sub_008A9800`) | 13% |
+
+- New shaders alone could only touch the 6%. Replacing the engine's renderer could reach up to about 85%. That is an upper limit, not an expected saving.
+- The game wakes the processor 7,000 to 9,000 times a second, even in the menu. Two likely causes are short sleeps in the runtime's waiting functions (`hle_wait` and `hle_enter_cs` in `kernel32.c`). This hasn't been traced yet.
+- The original asks the system not to wait for the display, so it draws as fast as it can. That is probably why it runs hot under CrossOver, but it couldn't be measured here.
+
+**Not measured:** full screen or a large window, graphics power, the fans themselves, cities larger than Caralis.
+
+## What is left
+
+Agreed on 11 December 2026: **each step gets its own plan, and work starts once that plan is agreed.** The frame limit comes first.
+
+1. **Frame limit:** 60, or 30 on battery.
+2. **Less processor work per frame.** Matters most in big cities.
+3. **Fewer wake-ups.** Real waits instead of short sleeps, in our own copies of the runtime files.
+4. **Our own Metal renderer: undecided.** Measure again after steps 1 to 3. Then, if agreed, a trial with the skeletons only (12%), comparing processor time, energy and graphics time at the same frame limit. To check first: who uses the bone positions, whether models can be animated separately, and whether the graphics chip already does part of it.
+5. **Use all processor cores**, for shorter loading and smooth big cities without more power overall. Translated code can only run one thread at a time, so each part has to be rewritten first. In this order:
+   1. Loading a city, if models can be unpacked separately. Whether this comes before steps 2 to 4 is open.
+   2. Skeletons, the trial from step 4.
+   3. Working out what to draw.
+   4. Sending it to be drawn, which needs our own renderer.
+   5. People and their decisions: last or never, because it could change how a city develops.
+6. **A settings window** for the port's own options: trackpad controls, speeds and directions, the key for tilting, the frame limit. Open: a Mac window, or the game's own Settings screen.
+7. **Open checks:** the items under "Not checked" and "Known gaps", and the trackpad by hand.
+
+Two ideas, not decided: a tutorial of the game's rules, and more cheat codes.

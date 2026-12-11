@@ -6,6 +6,8 @@
 #include <execinfo.h>
 #include <pthread.h>
 #include <signal.h>
+#include <dlfcn.h>
+#include <sys/ucontext.h>
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -36,7 +38,10 @@ static void crashed(int sig, siginfo_t *si, void *u) {
     static volatile int once; if (once++) _exit(9);
     uint64_t a = (uint64_t)si->si_addr, g = a - RECOMP_MEM_BASE;
     fprintf(stderr, "[port] signal %d at %p%s%08llX in sub_%08X (last import %s)\n  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", sig, si->si_addr, g >> 32 ? ", not guest: " : ", guest address ", g >> 32 ? 0 : g, g_cur_func, g_cur_import ? g_cur_import : "-", g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi);
-    port_backtrace(); _exit(9);
+    // the backtrace below leaves this function out: it starts at the address the last call returned to
+    ucontext_t *uc = u; uint64_t *x = uc->uc_mcontext->__ss.__x, pc = uc->uc_mcontext->__ss.__pc; Dl_info d; const char *n = dladdr((void *)pc, &d) && d.dli_sname ? d.dli_sname : "?";
+    fprintf(stderr, "  %s thread, at %s + %llu\n", pthread_main_np() ? "main" : "another", n, n[0] == '?' ? pc : pc - (uint64_t)d.dli_saddr); for (int i = 0; i < 29; i++) fprintf(stderr, "  x%d %llX%s", i, x[i], i % 8 == 7 || i == 28 ? "\n" : "");
+    port_backtrace(); extern int port_heapcheck(void); extern void port_heap_who_freed(uint32_t va); if (port_heapcheck()) for (int i = 0; i < 29; i++) port_heap_who_freed((uint32_t)x[i]); _exit(9);
 }
 void port_unimplemented(const char *n) {
     fprintf(stderr, "[port] %s is not written yet; arguments %08X %08X %08X %08X %08X %08X\n", n, A32(0), A32(1), A32(2), A32(3), A32(4), A32(5)); port_backtrace();
@@ -48,6 +53,7 @@ static const struct { uint32_t slot; const char *name; } HOOK[] = {
 }, IMPORT[] = {
 #include "../tools/host/imports.inc"
 };
+int port_is_hook(uint32_t va) { for (size_t i = 0; i < sizeof HOOK / sizeof *HOOK; i++) if (HOOK[i].slot == va) return 1; return 0; }
 recomp_func_t port_lookup(uint32_t va) {
     for (size_t i = 0; i < sizeof HOOK / sizeof *HOOK; i++) if (HOOK[i].slot == va) { uint32_t s = hle_resolve(strchr(HOOK[i].name, '!') + 1); return s ? recomp_lookup_import(s) : NULL; }
     if (recomp_eh_jump_hook) recomp_eh_jump_hook(va);        // does not return if a live body continues there
@@ -122,10 +128,14 @@ static double scale(void);
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
 static NSWindow *win; static GameView *view; static int full; static uint32_t win_h; static int closing;
+static NSString *const NO_TRACKPAD = @"NoTrackpadControls";     // the menu's setting; TRACKPAD=0 or 1 overrules it
+static int trackpad(void) { const char *t = getenv("TRACKPAD"); return t ? atoi(t) : ![NSUserDefaults.standardUserDefaults boolForKey:NO_TRACKPAD]; }
 @interface GameDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate> @end
 @implementation GameDelegate
 - (BOOL)windowShouldClose:(id)s { closing = 1; return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { closing = 1; return NSTerminateCancel; }
+- (void)switchTrackpad:(id)s { [NSUserDefaults.standardUserDefaults setBool:trackpad() forKey:NO_TRACKPAD]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)i { if (i.action == @selector(switchTrackpad:)) i.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; return YES; }
 @end
 void *port_view(uint32_t hwnd) {                  // the NSView for a guest window, made on first use
     if (win) return (__bridge void *)view;
@@ -140,6 +150,7 @@ void *port_view(uint32_t hwnd) {                  // the NSView for a guest wind
     port_log("window %d x %d for hwnd %08X", r - l, b - t, hwnd);
     return (__bridge void *)view;
 }
+double port_refresh(void) { NSInteger r = (win.screen ?: NSScreen.mainScreen).maximumFramesPerSecond; return r > 0 ? (double)r : 60; }
 static double scale(void) { double s = (win ? win.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor); return s > 0 ? s : 1; }
 static int quiet(void) { return getenv("INPUT") || getenv("SHOT"); }          // a test: don't take the keyboard from the user
 static void fit_window(void) {                    // follow the guest: its window's size, or the whole screen with the picture centred
@@ -177,20 +188,41 @@ static void flags(NSEvent *e) {
     for (int i = 0; i < 3; i++) if ((was ^ now) & M[i].m) { hle_input_key((now & M[i].m) != 0, M[i].vk, SC[M[i].vk]); static const uint8_t G[] = { 0x10, 0x11, 0x12 }; hle_input_key_state(G[i], (now & M[i].m) != 0); }
     was = now;
 }
-// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame key vk", in game pixels. They are posted as Mac events
-// and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart.
-extern uint32_t port_frames; enum { SCRIPTED = 4242 };
-static void post_mouse(NSEventType ty, int x, int y) { double k = scale(); [NSApp postEvent:[NSEvent mouseEventWithType:ty location:[view convertPoint:NSMakePoint(x / k, y / k) toView:nil] modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO]; }
+static void scrolled(int begins, int fingers, int option, double dx, double dy) {          // in points; a mouse wheel's notch is 30. Fingers on a trackpad slide, a mouse's wheel turns
+    if (fingers && trackpad()) { port_slide(begins, option, dx, dy, view.bounds.size.height); return; }
+    static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
+}
+// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk; frame type text; frame fps n; frame option 1", in game pixels (< in a text is backspace). They are posted as Mac events
+// and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart. "trackpad" is the menu's command. "slide dx dy", "glide dx dy" (after a slide), "pinch ratio", "twist degrees" and "wheel notches" act where the
+// pointer is, over 20 frames; AppKit has no way to make such events, so these start one step later.
+extern uint32_t port_frames; enum { SCRIPTED = 4242 }; static NSEventModifierFlags held;
+static void post_mouse(NSEventType ty, int x, int y) { double k = scale(); [NSApp postEvent:[NSEvent mouseEventWithType:ty location:[view convertPoint:NSMakePoint(x / k, y / k) toView:nil] modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO]; }
 static void post_key(int vk, int down) { unsigned short c = 0; while (c < 127 && VK[c] != vk) c++; [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:c] atStart:NO]; }
 static void scripted(const char *s) {
     static size_t at; static int up, x, y, kind; int n; unsigned f; char w[16];       // kind: 0 key, 1 left, 2 right
+    enum { FRAMES = 20 }; static int left, glides; static double gx, gy, ratio, degrees; static uint32_t last;
+    if (left) {
+        if (port_frames == last) return; last = port_frames; double k = scale() * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, held != 0, gx / k, gy / k);
+        if (trackpad()) port_pinch(pow(ratio, 1.0 / FRAMES)), port_twist(degrees / FRAMES); left--; return;
+    }
     if (up && port_frames > (uint32_t)up) { if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else post_key(x, 0); up = 0; return; }
-    if (up || !s[at] || sscanf(s + at, " %u %15s%n", &f, w, &n) < 2 || port_frames < f) return;
+    if (up || !s[at] || sscanf(s + at, " %u %15[^ ;]%n", &f, w, &n) < 2 || port_frames < f) return;
     if (!strcmp(w, "key")) { sscanf(s + at + n, "%d", &x); post_key(x, 1); kind = 0; up = (int)port_frames + 4; }
+    else if (!strcmp(w, "type")) for (const char *c = s + at + n + 1; *c && *c != ';'; c++) { int v = *c == '<' ? 8 : toupper(*c); post_key(v, 1); post_key(v, 0); }
+    else if (!strcmp(w, "fps")) setenv("FPS", s + at + n + 1, 1);
+    else if (!strcmp(w, "slide") || !strcmp(w, "glide") || !strcmp(w, "pinch") || !strcmp(w, "twist")) { gx = gy = degrees = 0, ratio = 1, left = FRAMES, glides = w[0] == 'g'; if (w[0] == 's' || glides) sscanf(s + at + n, "%lf %lf", &gx, &gy); else sscanf(s + at + n, "%lf", w[0] == 'p' ? &ratio : &degrees); }
+    else if (!strcmp(w, "trackpad")) [NSApp sendAction:@selector(switchTrackpad:) to:nil from:nil];      // the menu's command: on to off, and back
+    else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
+    else if (!strcmp(w, "option")) { held = atoi(s + at + n) ? NSEventModifierFlagOption : 0; [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:58] atStart:NO]; }
+    else if (!strcmp(w, "up")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeLeftMouseDragged, x, y); kind = 1; up = (int)port_frames + 4; }
+    else if (!strcmp(w, "rdown")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); post_mouse(NSEventTypeRightMouseDown, x, y); }
+    else if (!strcmp(w, "rup")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeRightMouseDragged, x, y); kind = 2; up = (int)port_frames + 4; }
+    else if (!strcmp(w, "down")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); post_mouse(NSEventTypeLeftMouseDown, x, y); }
     else { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); if (strcmp(w, "move")) { kind = w[0] == 'r' ? 2 : 1; post_mouse(kind == 1 ? NSEventTypeLeftMouseDown : NSEventTypeRightMouseDown, x, y); up = (int)port_frames + 4; } }
     port_log("input at frame %u: %s", port_frames, w); const char *q = strchr(s + at, ';'); at = q ? (size_t)(q + 1 - s) : strlen(s);
 }
 static void pump(void) {
+    static BOOL turning;
     if (!pthread_main_np()) return;
     @autoreleasepool {
         fit_window(); const char *script = getenv("INPUT"); if (script && win) scripted(script);
@@ -199,13 +231,15 @@ static void pump(void) {
             BOOL in = win && e.window == win && NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], view.bounds);
             switch (e.type) {
             case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: if (win && e.window == win) mouse(0x200, e); break;
-            case NSEventTypeLeftMouseDown: if (in) mouse(0x201, e); break;
-            case NSEventTypeLeftMouseUp: if (win && e.window == win) mouse(0x202, e); break;
+            case NSEventTypeLeftMouseDown: if (in) { turning = trackpad() && e.modifierFlags & NSEventModifierFlagOption; mouse(turning ? 0x204 : 0x201, e); } break;   // Option-drag is a right-drag
+            case NSEventTypeLeftMouseUp: if (win && e.window == win) mouse(turning ? 0x205 : 0x202, e), turning = 0; break;
             case NSEventTypeRightMouseDown: if (in) mouse(0x204, e); break;
             case NSEventTypeRightMouseUp: if (win && e.window == win) mouse(0x205, e); break;
             case NSEventTypeOtherMouseDown: if (in) mouse(0x207, e); break;
             case NSEventTypeOtherMouseUp: if (win && e.window == win) mouse(0x208, e); break;
-            case NSEventTypeScrollWheel: { static double acc; acc += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 4 : e.scrollingDeltaY * 120; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; } break; }
+            case NSEventTypeScrollWheel: if (in || !(e.phase || e.momentumPhase) || !trackpad()) scrolled(e.phase == NSEventPhaseBegan, e.phase || e.momentumPhase, (e.modifierFlags & NSEventModifierFlagOption) != 0, e.scrollingDeltaX, e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 30); break;
+            case NSEventTypeMagnify: if (in && trackpad()) port_pinch(1 + e.magnification); break;
+            case NSEventTypeRotate: if (in && trackpad()) port_twist(e.rotation); break;
             case NSEventTypeKeyDown: case NSEventTypeKeyUp: {
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;      // Cmd-Q and friends are the Mac's
                 uint8_t v = e.keyCode < 128 ? VK[e.keyCode] : 0; if (v) hle_input_key(e.type == NSEventTypeKeyDown, v, SC[v]);
@@ -216,6 +250,7 @@ static void pump(void) {
             [NSApp sendEvent:e];
         }
     }
+    port_lists();
     if (closing) { closing = 0; uint32_t h = win_h ? win_h : hle_first_hwnd(); if (h) hle_post_message(h, 0x10, 0, 0); }
     const char *shot = getenv("QUIT_AFTER"); static double t0; double now = CACurrentMediaTime(); if (!t0) t0 = now;
     if (shot && now - t0 > atof(shot)) { port_log("QUIT_AFTER reached"); hle_exit(0); }
@@ -250,7 +285,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, 0, _IOLBF, 0); logf_ = fopen("work/port/port.log", "w");
     @autoreleasepool {
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
+        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
         [NSApp finishLaunching];
     }
     struct sigaction sa = { 0 }; sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_ONSTACK; static char alt[1 << 20]; stack_t ss = { alt, sizeof alt, 0 }; sigaltstack(&ss, 0);
@@ -258,7 +293,7 @@ int main(int argc, char **argv) {
     hle_mem_init(); win32hle_trace = port_trace("calls");
     NSScreen *scr = NSScreen.mainScreen; port_screen_w = (int)(scr.frame.size.width * scr.backingScaleFactor), port_screen_h = (int)(scr.frame.size.height * scr.backingScaleFactor); if (port_screen_w < 800) port_screen_w = 1280, port_screen_h = 800;
     const char *sz = getenv("SIZE"); if (sz) sscanf(sz, "%dx%d", &port_screen_w, &port_screen_h);
-    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
+    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput, port_trackpad }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
     for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) win32hle_register(ours[i]);
     for (size_t i = 0; i < sizeof theirs / sizeof *theirs; i++) win32hle_register(theirs[i]);
     port_d3d_init(); port_xml_init(); port_script_init(); hle_dsound_register_com(); eh32_standalone_init();
@@ -266,7 +301,7 @@ int main(int argc, char **argv) {
     char cwd[1024]; realpath("original/game", cwd); char args[500] = "\"C:\\game\\CaesarIV.exe\""; for (int i = 1; i < argc; i++) strlcat(args, " ", sizeof args), strlcat(args, argv[i], sizeof args);
     hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
     mach_enter();
-    load_dlls(); load_game("work/lift/C4l.exe"); chdir(cwd);
+    load_dlls(); load_game("work/lift/C4l.exe"); port_trackpad_init(); chdir(cwd);
     hle_call_guest(0x6AC89F, 0, NULL);            // the game's C runtime start, which calls WinMain
     port_log("the entry point returned"); return 0;
 }

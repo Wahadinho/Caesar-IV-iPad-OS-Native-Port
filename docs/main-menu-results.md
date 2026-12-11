@@ -57,17 +57,6 @@ The game's files in `original/` are never written. Settings and other changes go
 - **64 Windows functions** are not written yet: desktop menus and icons (14), data arrays passed to scripts (10), internet and certificates (16), and a few others. The game stops with a clear message if it calls one.
 - **Displays.** Moving the window between displays with different scaling hasn't been tried.
 
-## Build from scratch
+## What came next
 
-1. `work/venv/bin/python tools/patch_game.py`
-2. `work/venv/bin/python tools/run_lift.py work/lift/C4l.exe work/lift/functions.json work/lift/gen2`
-3. `port/lift_cc.sh work/lift/gen2 work/lift/obj1 -Ithird_party/pcrecomp/runtime/win32hle` (about half a minute)
-4. `port/go.sh`, which builds the rest and runs the game for 60 seconds
-
-Libraries: `tools/lift_dll.py <dll> <name> <base>`, then `port/lift_cc.sh work/lift/dll/<name> work/lift/dll/<name>/obj`.
-
-## Next phase: a playable game
-
-1. Replace the C# script server, so scenarios can start.
-2. Load one of the saved games and draw a city.
-3. Play the same save in this version and the original, and compare.
+The next phase, a playable game, is in [playable-results.md](playable-results.md). Scenario scripts and cities work now, and the build steps there replace the ones that were here.

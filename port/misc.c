@@ -58,7 +58,30 @@ BOTH(PathCombine, {        // (out, dir, file): joins, then folds . and ..
 
 // ---- oleaut32: BSTRs carry their byte length at p - 4
 static uint32_t bstr(uint32_t src, uint32_t bytes) { uint32_t b = hle_va(hle_alloc(bytes + 24)) + 16; MEM32(b - 4) = bytes; if (src) memcpy(hle_ptr(b), hle_ptr(src), bytes); return b; }
-static void bstr_free(uint32_t b) { if (b) hle_free(hle_ptr(b - 16)); }
+// Windows keeps freed BSTRs in a cache, and the game counts on it: GetEnemyCohortData hands out a string it has just freed. So the last 64 stay readable.
+// Its SendGameMessage also frees its text argument, which the caller frees too: freeing a string that is still kept here does nothing.
+static void bstr_free(uint32_t b) { static uint32_t ring[64]; static unsigned at; if (!b) return; for (int i = 0; i < 64; i++) if (ring[i] == b) return; uint32_t old = ring[at]; ring[at] = b; at = (at + 1) % 64; if (old) hle_free(hle_ptr(old - 16)); }
+void port_bstr_free(uint32_t b) { bstr_free(b); }
+uint32_t port_bstr_copy(uint32_t b) { return b ? bstr(b, MEM32(b - 4)) : 0; }
+uint32_t port_bstr(const char *utf8) { uint32_t cap = (uint32_t)strlen(utf8) + 1, b = bstr(0, 2 * cap); MEM32(b - 4) = 2 * port_put_wide(b, cap, utf8); return b; }
+
+// SAFEARRAYs with one dimension, all the game uses. VT_BSTR (8) or plain 4-byte values; 0x100 marks an array that owns strings
+uint32_t port_safearray(int vt, uint32_t n) {
+    static const uint8_t SIZE[] = { 0, 0, 2, 4, 4, 8, 8, 8, 4, 4, 4, 2, 16, 4, 0, 0, 1, 1, 2, 4, 8, 8, 4, 4 }; uint32_t each = vt >= 0 && vt < (int)sizeof SIZE ? SIZE[vt] : 0; if (!each) hle_fatal("SafeArray of type %d", vt);
+    uint32_t a = hle_va(hle_alloc(24)), d = hle_va(hle_alloc(n * each + 4)); MEM16(a) = 1; MEM16(a + 2) = (uint16_t)(vt == 8 ? 0x100 : 0); MEM32(a + 4) = each; MEM32(a + 8) = 0; MEM32(a + 12) = d; MEM32(a + 16) = n; MEM32(a + 20) = 0; memset(hle_ptr(d), 0, n * each + 4); return a;
+}
+uint32_t *port_safearray_data(uint32_t a) { return hle_ptr(MEM32(a + 12)); }
+void port_safearray_free(uint32_t a) { if (!a) return; if (MEM16(a + 2) & 0x100) for (uint32_t i = 0; i < MEM32(a + 16); i++) bstr_free(port_safearray_data(a)[i]); hle_free(hle_ptr(MEM32(a + 12))); hle_free(hle_ptr(a)); }
+static uint32_t sa_at(uint32_t a, uint32_t index) { int64_t i = (int64_t)(int32_t)MEM32(index) - (int32_t)MEM32(a + 20); return i < 0 || i >= MEM32(a + 16) ? 0 : MEM32(a + 12) + (uint32_t)i * MEM32(a + 4); }
+static void o_SafeArrayCreateVector(void) { uint32_t a = port_safearray((int)A32(0), A32(2)); MEM32(a + 20) = A32(1); RET(a, 3); }
+static void o_SafeArrayDestroy(void) { port_safearray_free(A32(0)); RET(0, 1); }
+static void o_SafeArrayGetDim(void) { RET(A32(0) ? MEM16(A32(0)) : 0, 1); }
+static void o_SafeArrayGetLBound(void) { if (A32(1) != 1) { RET(0x8002000Bu, 3); return; } MEM32(A32(2)) = MEM32(A32(0) + 20); RET(0, 3); }       // DISP_E_BADINDEX
+static void o_SafeArrayGetUBound(void) { if (A32(1) != 1) { RET(0x8002000Bu, 3); return; } MEM32(A32(2)) = MEM32(A32(0) + 20) + MEM32(A32(0) + 16) - 1; RET(0, 3); }
+static void o_SafeArrayAccessData(void) { MEM32(A32(0) + 8)++; MEM32(A32(1)) = MEM32(A32(0) + 12); RET(0, 2); }
+static void o_SafeArrayUnaccessData(void) { MEM32(A32(0) + 8)--; RET(0, 1); }
+static void o_SafeArrayGetElement(void) { uint32_t a = A32(0), e = sa_at(a, A32(1)), o = A32(2); if (!e) { RET(0x8002000Bu, 3); return; } if (MEM16(a + 2) & 0x100) MEM32(o) = port_bstr_copy(MEM32(e)); else memcpy(hle_ptr(o), hle_ptr(e), MEM32(a + 4)); RET(0, 3); }
+static void o_SafeArrayPutElement(void) { uint32_t a = A32(0), e = sa_at(a, A32(1)), v = A32(2); if (!e) { RET(0x8002000Bu, 3); return; } if (MEM16(a + 2) & 0x100) { bstr_free(MEM32(e)); MEM32(e) = port_bstr_copy(v); } else memcpy(hle_ptr(e), hle_ptr(v), MEM32(a + 4)); RET(0, 3); }
 static void o_SysAllocString(void) { uint32_t s = A32(0); RET(s ? bstr(s, 2 * port_wcslen(s)) : 0, 1); }
 static void o_SysAllocStringLen(void) { RET(bstr(A32(0), 2 * A32(1)), 2); }
 static void o_SysAllocStringByteLen(void) { RET(bstr(A32(0), A32(1)), 2); }
@@ -168,14 +191,19 @@ static void n_InternetOpenA(void) { RET(0, 5); }
 static void n_Netbios(void) { RET(0x23, 1); }
 static void a_RegEnumValueA(void) { RET(259, 8); }                        // ERROR_NO_MORE_ITEMS
 
+// What a PC of 2006 says: MMX, SSE, time stamp counter, SSE2 (and compare-exchange), but no 3DNow!, which isn't translated. D3DX picks its maths by this
+static void k_IsProcessorFeaturePresent(void) { uint32_t f = A32(0); RET(f == 2 || f == 3 || f == 6 || f == 8 || f == 10, 1); }
+
 #define E(n, f) { n, f }
 #define AW(n) { #n "A", s_##n##A }, { #n "W", s_##n##W }
 const win32hle_shim port_misc[] = {
-    E("RaiseException", k_RaiseException),
+    E("RaiseException", k_RaiseException), E("IsProcessorFeaturePresent", k_IsProcessorFeaturePresent),
     AW(PathFindFileName), AW(PathFindExtension), AW(PathRemoveExtension), AW(PathAddExtension), AW(PathRenameExtension), AW(PathFileExists), AW(PathIsDirectory), AW(PathIsFileSpec),
     AW(PathIsRelative), AW(PathRemoveFileSpec), AW(PathStripToRoot), AW(PathCombine),
     E("SysAllocString", o_SysAllocString), E("SysAllocStringLen", o_SysAllocStringLen), E("SysAllocStringByteLen", o_SysAllocStringByteLen), E("SysFreeString", o_SysFreeString), E("SysStringLen", o_SysStringLen),
-    E("SysStringByteLen", o_SysStringByteLen), E("VariantInit", o_VariantInit), E("VariantClear", o_VariantClear), E("VariantCopy", o_VariantCopy), E("GetErrorInfo", o_GetErrorInfo), E("LoadRegTypeLib", o_LoadRegTypeLib),
+    E("SysStringByteLen", o_SysStringByteLen), E("VariantInit", o_VariantInit), E("VariantClear", o_VariantClear), E("VariantCopy", o_VariantCopy), E("GetErrorInfo", o_GetErrorInfo),
+    E("SafeArrayCreateVector", o_SafeArrayCreateVector), E("SafeArrayDestroy", o_SafeArrayDestroy), E("SafeArrayGetDim", o_SafeArrayGetDim), E("SafeArrayGetLBound", o_SafeArrayGetLBound), E("SafeArrayGetUBound", o_SafeArrayGetUBound),
+    E("SafeArrayAccessData", o_SafeArrayAccessData), E("SafeArrayUnaccessData", o_SafeArrayUnaccessData), E("SafeArrayGetElement", o_SafeArrayGetElement), E("SafeArrayPutElement", o_SafeArrayPutElement), E("LoadRegTypeLib", o_LoadRegTypeLib),
     E("CoTaskMemAlloc", c_CoTaskMemAlloc), E("CoTaskMemFree", c_CoTaskMemFree), E("CoInitializeSecurity", c_CoInitializeSecurity), E("CoSetProxyBlanket", c_CoSetProxyBlanket), E("CLSIDFromProgID", c_CLSIDFromProgID), E("CoGetClassObject", c_CoGetClassObject),
     E("MonitorFromWindow", u_MonitorFromWindow), E("MonitorFromRect", u_MonitorFromRect), E("GetMonitorInfoA", u_GetMonitorInfoA), E("GetMonitorInfoW", u_GetMonitorInfoW), E("EnumDisplaySettingsA", u_EnumDisplaySettingsA), E("EnumDisplaySettingsW", u_EnumDisplaySettingsW),
     E("ChangeDisplaySettingsA", u_ChangeDisplaySettingsA), E("GetWindowPlacement", u_GetWindowPlacement), E("SetWindowPlacement", u_SetWindowPlacement), E("IsIconic", u_IsIconic), E("IsZoomed", u_IsZoomed), E("IsChild", u_IsChild),

@@ -13,14 +13,19 @@ extern const port_dll_t port_dlls[];          // the translated DLLs (work/port/
 uint32_t port_export(const char *name);       // a translated DLL's function, or 0
 uint32_t port_proc_address(uint32_t base, uint32_t name);
 
-extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[];
+extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[];
 
 // strings: a guest UTF-16 string as UTF-8 in this thread's scratch, and back into a guest buffer
 char *port_utf8(uint32_t wide, char *out, size_t n);
 uint32_t port_narrow(uint32_t wide);          // scratch copy; atoms and NULL pass through
 uint32_t port_put_wide(uint32_t dst, uint32_t cap, const char *utf8);   // returns characters written, without the NUL
 uint32_t port_wcslen(uint32_t wide);
+// BSTRs and one-dimensional SAFEARRAYs (misc.c); arrays of strings (type 8) own them
+uint32_t port_bstr(const char *utf8), port_bstr_copy(uint32_t b); void port_bstr_free(uint32_t b);
+uint32_t port_safearray(int vt, uint32_t n), *port_safearray_data(uint32_t a); void port_safearray_free(uint32_t a);
 void port_call(const char *shim);             // run another shim on the current guest frame
 void port_log(const char *fmt, ...);
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
+// trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock
+void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void);

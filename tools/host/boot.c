@@ -102,7 +102,8 @@ recomp_func_t recomp_lookup_manual(uint32_t va) { return eh_manual(va); }
 #else
 recomp_func_t recomp_lookup_manual(uint32_t va) { return 0; }
 #endif
-recomp_func_t recomp_lookup_import(uint32_t va) { if (va >= IB && va < IB + 16 * NIMP) { cur = (va - IB) / 16; return im; }
+static int all_imports(uint32_t va) { (void)va; return 1; }      /* keeps every target out of the fast build's caches: the tests swap functions */
+recomp_func_t recomp_lookup_import(uint32_t va) { recomp_func_t f; if (recomp_is_import && ((f = recomp_lookup_manual(va)) || (f = recomp_lookup(va)))) return f; if (va >= IB && va < IB + 16 * NIMP) { cur = (va - IB) / 16; return im; }
     for (int i = 0; i < 16; i++) if (IMP[i].slot == va) { cur = i; hooked++; return im; }
     if (recomp_eh_jump_hook) recomp_eh_jump_hook(va);   /* a guest handler continuing inside a live body */
     printf("STOP: call to unknown address %08X from sub_%08X\n", va, g_cur_func); exit(4); }
@@ -133,7 +134,7 @@ void sub_008233E0(void) {   /* WinMain: stands in for the game's, which comes ne
     printf("%d checks failed\n", failed); exit(failed != 0);
 }
 int main(int c, char **v) {
-    setvbuf(stdout, 0, _IONBF, 0); verbose = getenv("V") != 0;
+    setvbuf(stdout, 0, _IONBF, 0); recomp_is_import = all_imports; verbose = getenv("V") != 0;
     if (!guest_map(v[1])) return 2;
     for (int i = 0; i < NIMP; i++) if (IMP[i].name[0] != 'h' || IMP[i].name[4] != '!') MEM32(IMP[i].slot) = IB + 16 * i;
     PUSH32(g_esp, 0xDEAD0000); recomp_lookup(0x6AC89F)(); printf("entry point returned\n"); return 6;

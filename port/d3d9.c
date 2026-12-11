@@ -1,11 +1,12 @@
 // The game's Direct3D 9: 32-bit COM objects standing for mtld3d's 64-bit ones, which draw with Metal.
 // A guest object is { vtable, kind, 64-bit host pointer }; reference counts are mtld3d's own.
 #include <pthread.h>
+#include <time.h>
 #include "port.h"
 void *Direct3DCreate9(uint32_t sdk);
 int32_t mtld3d_set_lock_memory_source(void *(*reserve)(void *, size_t, size_t), void *user);
 void *port_view(uint32_t hwnd);
-void port_frame(void *device);
+void port_frame(void *device); double port_refresh(void);
 uint32_t port_frames;
 static uint32_t wrap(void *host, int kind);
 static void *host_of(uint32_t g) { return g ? *(void **)hle_ptr(g + 8) : NULL; }
@@ -96,10 +97,15 @@ static void m_d3d_CreateDevice(void) {                   // (adapter, type, focu
 }
 static void m_d3d_GetAdapterMonitor(void) { RET(0x10001, 2); }
 static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
-static void m_dev_Present(void) { void *h = this_host(); port_frames++; port_frame(h); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, APTR(1), APTR(2), NULL, NULL); CHECK("dev.Present", r); RET(r, 5); }
+// The game draws as fast as it can; the window's display sets the pace, also when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none
+static void pace(void) {
+    static double rate = -1; static uint64_t next; static uint32_t seen; if (port_frames - seen >= 120 || rate < 0) { const char *e = getenv("FPS"); rate = e ? atof(e) : port_refresh() * 1.02; seen = port_frames; } if (rate <= 0) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), per = (uint64_t)(1e9 / rate); if (now < next) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); next += per; } else next = now + per;
+}
+static void m_dev_Present(void) { void *h = this_host(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); hle_block_begin(); pace(); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
 static void m_dev_GetCreationParameters(void) { uint32_t p = A32(1); struct { uint32_t a, t; void *w; uint32_t f; } c = { 0 }; void *h = this_host(); uint32_t r = ((uint32_t (*)(void *, void *))VT(h, S_dev_GetCreationParameters))(h, &c); MEM32(p) = c.a, MEM32(p + 4) = c.t, MEM32(p + 8) = last_hwnd, MEM32(p + 12) = c.f; RET(r, 2); }
 static void m_dev_CreateAdditionalSwapChain(void) { void *h = this_host(), *o = NULL; hpp p; uint32_t w = last_hwnd; pp_in(A32(1), &p, 0); last_hwnd = w; uint32_t r = ((uint32_t (*)(void *, hpp *, void **))VT(h, S_dev_CreateAdditionalSwapChain))(h, &p, &o); if (A32(2)) MEM32(A32(2)) = (int32_t)r < 0 ? 0 : wrap(o, K_swap); CHECK("dev.CreateAdditionalSwapChain", r); RET(r, 3); }
-static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, APTR(1), APTR(2), NULL, NULL, A32(5)); CHECK("swap.Present", r); RET(r, 6); }
+static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); hle_block_begin(); pace(); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
 static void m_swap_GetPresentParameters(void) { void *h = this_host(); hpp p = { 0 }; uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_swap_GetPresentParameters))(h, &p); if ((int32_t)r >= 0) pp_out(A32(1), &p); RET(r, 2); }
 
 // ---- screenshots, through the game's own device: SHOT=frame[,frame...] writes work/port/shot-<frame>.bmp
@@ -107,6 +113,12 @@ static void shoot(void *dev, uint32_t frame) {
     void *bb = NULL, *cp = NULL; struct { uint32_t fmt, type, usage, pool, ms, msq, w, h; } d;
     uint32_t r = ((uint32_t (*)(void *, uint32_t, uint32_t, uint32_t, void **))VT(dev, 18))(dev, 0, 0, 0, &bb); if ((int32_t)r < 0) { port_log("shot: GetBackBuffer %08X", r); return; }
     ((uint32_t (*)(void *, void *))VT(bb, 12))(bb, &d);
+    if (d.ms) {                                                                    // anti-aliased: copy it to a plain target first (CreateRenderTarget, StretchRect)
+        void *rt = NULL; r = ((uint32_t (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void **, void *))VT(dev, 28))(dev, d.w, d.h, d.fmt, 0, 0, 0, &rt, NULL);
+        if ((int32_t)r >= 0) r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(dev, 34))(dev, bb, NULL, rt, NULL, 0);
+        if ((int32_t)r < 0) { port_log("shot: resolve failed %08X", r); if (rt) ((uint32_t (*)(void *))VT(rt, 2))(rt); ((uint32_t (*)(void *))VT(bb, 2))(bb); return; }
+        ((uint32_t (*)(void *))VT(bb, 2))(bb); bb = rt;
+    }
     r = ((uint32_t (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, void **, void *))VT(dev, 36))(dev, d.w, d.h, d.fmt, 2, &cp, NULL);
     if ((int32_t)r >= 0) r = ((uint32_t (*)(void *, void *, void *))VT(dev, 32))(dev, bb, cp);
     hrect l = { 0 }; if ((int32_t)r >= 0) r = ((uint32_t (*)(void *, hrect *, void *, uint32_t))VT(cp, 13))(cp, &l, NULL, 0x10);
@@ -122,7 +134,7 @@ static void shoot(void *dev, uint32_t frame) {
 void port_frame(void *dev) {
     static const char *e = (const char *)1; if (e == (const char *)1) e = getenv("SHOT");
     for (const char *p = e; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) if ((uint32_t)atoi(p) == port_frames) shoot(dev, port_frames);
-    if (port_frames == 1) port_log("first frame presented"); else if (port_trace("frames") && port_frames % 60 == 0) port_log("frame %u", port_frames);
+    if (port_frames == 1) port_log("first frame presented"); else if (port_trace("frames") && port_frames % 60 == 0) { static uint64_t was; uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (!was) was = t; static uint64_t cpu; uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); port_log("frame %u: %.2f s since the last line, %.2f s of it busy", port_frames, (double)(t - was) / 1e9, (double)(c - cpu) / 1e9); was = t; cpu = c; }
 }
 
 // ---- start: Lock memory is taken from 0x80000000 up, which nothing else in this process uses

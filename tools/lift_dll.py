@@ -4,7 +4,7 @@ Every code address a DLL stores somewhere has a relocation, so relocations plus 
 a relocated address only becomes a seed when it is not reached as a jump-table arm (the disassembler decides that).
 RELIFT=1 keeps the function list from the last run and only generates the C again.
 """
-import json, os, struct, subprocess, sys, time
+import glob, json, os, re, struct, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); PC = os.path.join(ROOT, 'third_party', 'pcrecomp', 'tools')
 for d in ('lift', 'pe', 'disasm'): sys.path.insert(0, os.path.join(PC, d))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -64,3 +64,14 @@ st, entries = drive32.lift_image(img, cat, f'{out}/{name}', split=250)
 open(f'{out}/{name}/recomp_funcs.h', 'w').write('#pragma once\n#include <stdint.h>\n' + ''.join(f'void sub_{a:08X}(void);\n' for a in entries))
 json.dump(sorted(entries), open(f'{out}/{name}.entries.json', 'w')); st['seconds'] = round(time.time() - t, 1); st['entries'] = len(entries)
 json.dump(st, open(f'{out}/{name}.stats.json', 'w'), indent=1); print(json.dumps(st), flush=True)
+
+# two instructions pcrecomp's lifter leaves out, in D3DX's SSE code for half floats (D3DXFloat32To16Array). The 3DNow! code stays as it is: we never report 3DNow!
+def fill_in(folder):
+    reg = r'(?:[^;*]*?)\*/ /\* (0x[0-9A-F]+): '; n = 0
+    for f in sorted(glob.glob(f'{folder}/recomp_0*.c')):
+        s = t = open(f).read()
+        t = re.sub(r'; /\* UNIMPLEMENTED: packssdw' + reg + r'packssdw xmm(\d), xmm(\d) \*/', lambda m: f'{{ xmm_t _a = _xmm[{m[2]}], _b = _xmm[{m[3]}]; for (int _k = 0; _k < 4; _k++) _xmm[{m[2]}].i16[_k] = mmx_sat16((int32_t)_a.u32[_k]), _xmm[{m[2]}].i16[_k + 4] = mmx_sat16((int32_t)_b.u32[_k]); }} /* {m[1]}: packssdw xmm{m[2]}, xmm{m[3]} */', t)
+        t = re.sub(r'; /\* UNIMPLEMENTED: pmaxsw' + reg + r'pmaxsw mm(\d), qword ptr \[(0x[0-9a-f]+)\] \*/', lambda m: f'{{ uint64_t _b = MEM64({m[3]}), _r = 0; for (int _k = 0; _k < 4; _k++) {{ int16_t _x = MM_W(_mm[{m[2]}], _k), _y = MM_W(_b, _k); _r |= MM_PUT_W(_k, _x > _y ? _x : _y); }} _mm[{m[2]}] = _r; }} /* {m[1]}: pmaxsw mm{m[2]}, qword ptr [{m[3]}] */', t)
+        if t != s: open(f, 'w').write(t); n += sum(a != b for a, b in zip(s.split('\n'), t.split('\n')))
+    return n
+print('filled in', fill_in(f'{out}/{name}'), 'instructions')

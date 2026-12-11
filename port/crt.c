@@ -6,8 +6,8 @@
 #include <time.h>
 #define C(v) do { g_eax = (uint32_t)(v); g_esp += 4; return; } while (0)
 static double D(int i) { double d; memcpy(&d, hle_ptr(g_esp + 4 + 4 * i), 8); return d; }
-static void fret(double d) { fp_push_impl(g_st, &g_fp_top, d); g_esp += 4; }
-static double fpop1(void) { return fp_pop_impl(g_st, &g_fp_top); }
+static void fret(double d) { fp_push(d); g_esp += 4; }
+static double fpop1(void) { return fp_pop(); }
 static void c_malloc(void) { C(hle_va(hle_heap_alloc(A32(0) ? A32(0) : 1, 0))); }
 static void c_calloc(void) { C(hle_va(hle_heap_alloc(A32(0) * A32(1) ? A32(0) * A32(1) : 1, 1))); }
 static void c_realloc(void) { if (!A32(0)) C(hle_va(hle_heap_alloc(A32(1), 0))); if (!A32(1)) { hle_heap_free(APTR(0)); C(0); } C(hle_va(hle_heap_realloc(APTR(0), A32(1), 0))); }

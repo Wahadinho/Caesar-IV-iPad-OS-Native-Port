@@ -97,6 +97,7 @@ for g in sorted(glob.glob('work/lift/gen2/recomp_0*.c')):
 out, stubs, table, missing = [], set(), [], [n for n in need if n not in body]
 for n, fs in need.items():
     if n not in body: continue
+    TAIL = '{ RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); %s(); RECOMP_REGS_IN(); }'     # what RECOMP_ITAIL does around its jump
     for a in fs:
         own = F[a]['own']
         def ren(m):
@@ -108,8 +109,8 @@ for n, fs in need.items():
         t = re.sub(r'(RECOMP_ICALL\w*\([^\n]*/\* 0x([0-9A-F]{8}): call)', r'g_site = 0x\2u; \1', t)
         def tail(m):     # `jmp destructor` out of an unwind step
             v = int(m[1], 16)
-            if v in own: return 't%X_%08X()' % (a, v)
-            stubs.add(v); callee.setdefault(v, retn(v)); return 'stub_%08X()' % v
+            if v in own: return TAIL % ('t%X_%08X' % (a, v))
+            stubs.add(v); callee.setdefault(v, retn(v)); return TAIL % ('stub_%08X' % v)
         t = re.sub(r'RECOMP_ITAIL\(0x([0-9A-F]{8})u\)', tail, t)
         out.append(t); table.append((a, int(n[4:], 16)))
 with open('work/host/ehdiff_gen.c', 'w') as f:
