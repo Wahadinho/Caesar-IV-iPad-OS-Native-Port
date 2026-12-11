@@ -15,7 +15,7 @@ GAME = $(wildcard $(LIFTED)/recomp_0*.o) $(foreach d,$(DLLS),$(wildcard work/lif
 work/port/caesar4: $(OBJ) $(GAME) $(MT)/libd3d9.dylib
 	cp -f $(MT)/libd3d9.dylib work/port/ && install_name_tool -id @executable_path/libd3d9.dylib work/port/libd3d9.dylib 2>/dev/null && codesign -f -s - work/port/libd3d9.dylib 2>/dev/null
 	echo $(OBJ) $(GAME) | tr ' ' '\n' > $(O)/link.txt
-	xcrun clang -arch arm64 -Wl,-no_compact_unwind -Wl,-stack_size,0x10000000 -o $@ -filelist $(O)/link.txt work/port/libd3d9.dylib -framework AppKit -framework QuartzCore -framework CoreText -framework CoreGraphics -framework AudioToolbox -lxml2
+	xcrun clang -arch arm64 -Wl,-no_compact_unwind -Wl,-stack_size,0x10000000 -o $@ -filelist $(O)/link.txt work/port/libd3d9.dylib -framework AppKit -framework QuartzCore -framework CoreText -framework CoreGraphics -framework AudioToolbox -framework IOKit -lxml2
 $(O)/%.o: port/%.c port/port.h | $(G)/stamp
 	xcrun clang $(CF) -c $< -o $@
 $(O)/%.o: port/%.m port/port.h | $(G)/stamp

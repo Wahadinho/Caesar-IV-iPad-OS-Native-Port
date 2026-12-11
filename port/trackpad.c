@@ -65,7 +65,12 @@ static void take(uint32_t form) {
     }
     if (port_trace("trackpad")) port_log("trackpad: slide %.1f %.1f, pinch %.3f, turn %.2f, tilt %.2f; looks at %.2f %.2f %.2f from %.2f %.2f %.2f, zoom %.4f", x, y, z, t, tilt, MEMF(LOOKED_AT), MEMF(LOOKED_AT + 4), MEMF(LOOKED_AT + 8), MEMF(CAMERA), MEMF(CAMERA + 4), MEMF(CAMERA + 8), MEMF(ZOOM));
 }
+int port_camera_moved(void) {                  // since the last frame; the frame limit is 60 then, also on battery
+    static float was[6]; float now[6]; for (int i = 0; i < 3; i++) now[i] = MEMF(CAMERA + 4 * i), now[3 + i] = MEMF(LOOKED_AT + 4 * i);
+    int moved = memcmp(now, was, sizeof now) != 0; memcpy(was, now, sizeof now); return moved;
+}
 static void city_input(void) {                 // then the game's own, on the same stack frame
+    static int ready; if (!ready) ready = 1, port_log("city ready at frame %u, %.2f s", port_frames, port_seconds());      // for measuring how long loading takes
     uint32_t form = g_ecx, eax = g_eax, edx = g_edx; take(form); g_ecx = form, g_eax = eax, g_edx = edx; recomp_lookup(CITY_INPUT)();
 }
 static void wheel_zoom(void) {                 // a panel that doesn't scroll passes the wheel on to the map; not for a slide

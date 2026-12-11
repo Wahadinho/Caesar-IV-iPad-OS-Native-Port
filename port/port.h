@@ -24,7 +24,7 @@ uint32_t port_wcslen(uint32_t wide);
 uint32_t port_bstr(const char *utf8), port_bstr_copy(uint32_t b); void port_bstr_free(uint32_t b);
 uint32_t port_safearray(int vt, uint32_t n), *port_safearray_data(uint32_t a); void port_safearray_free(uint32_t a);
 void port_call(const char *shim);             // run another shim on the current guest frame
-void port_log(const char *fmt, ...);
+void port_log(const char *fmt, ...); double port_seconds(void);
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock

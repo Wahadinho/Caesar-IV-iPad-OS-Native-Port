@@ -97,15 +97,21 @@ static void m_d3d_CreateDevice(void) {                   // (adapter, type, focu
 }
 static void m_d3d_GetAdapterMonitor(void) { RET(0x10001, 2); }
 static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
-// The game draws as fast as it can; the window's display sets the pace, also when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none
-static void pace(void) {
-    static double rate = -1; static uint64_t next; static uint32_t seen; if (port_frames - seen >= 120 || rate < 0) { const char *e = getenv("FPS"); rate = e ? atof(e) : port_refresh() * 1.02; seen = port_frames; } if (rate <= 0) return;
-    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), per = (uint64_t)(1e9 / rate); if (now < next) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); next += per; } else next = now + per;
+// The game draws as fast as it can, so we hold it to 60 frames a second, or to 30 on battery when the player's setting asks for it and the camera stands still.
+// A slower display sets its own pace; we also hold to it when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none
+double port_frame_limit(void); int port_camera_moved(void);
+static void pace(int moved) {
+    static double limit, top, fixed; static uint64_t next, asked, moved_at; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - asked > 1000000000u) { const char *e = getenv("FPS"); fixed = e ? atof(e) : -1; limit = port_frame_limit(); top = port_refresh() * 1.02; asked = now; }      // a power cable is noticed within a second
+    if (moved) moved_at = now;
+    double rate = fixed >= 0 ? fixed : fmin(now - moved_at < 300000000u ? fmax(limit, 60) : limit, top);
+    static double was; if (rate != was && port_trace("pace")) port_log("frame limit %.1f from frame %u", rate, port_frames); was = rate; if (rate <= 0) return;
+    uint64_t per = (uint64_t)(1e9 / rate); if (now < next) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); next += per; } else next = now + per;
 }
-static void m_dev_Present(void) { void *h = this_host(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); hle_block_begin(); pace(); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
+static void m_dev_Present(void) { void *h = this_host(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); int moved = port_camera_moved(); hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
 static void m_dev_GetCreationParameters(void) { uint32_t p = A32(1); struct { uint32_t a, t; void *w; uint32_t f; } c = { 0 }; void *h = this_host(); uint32_t r = ((uint32_t (*)(void *, void *))VT(h, S_dev_GetCreationParameters))(h, &c); MEM32(p) = c.a, MEM32(p + 4) = c.t, MEM32(p + 8) = last_hwnd, MEM32(p + 12) = c.f; RET(r, 2); }
 static void m_dev_CreateAdditionalSwapChain(void) { void *h = this_host(), *o = NULL; hpp p; uint32_t w = last_hwnd; pp_in(A32(1), &p, 0); last_hwnd = w; uint32_t r = ((uint32_t (*)(void *, hpp *, void **))VT(h, S_dev_CreateAdditionalSwapChain))(h, &p, &o); if (A32(2)) MEM32(A32(2)) = (int32_t)r < 0 ? 0 : wrap(o, K_swap); CHECK("dev.CreateAdditionalSwapChain", r); RET(r, 3); }
-static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); hle_block_begin(); pace(); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
+static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); int moved = port_camera_moved(); hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
 static void m_swap_GetPresentParameters(void) { void *h = this_host(); hpp p = { 0 }; uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_swap_GetPresentParameters))(h, &p); if ((int32_t)r >= 0) pp_out(A32(1), &p); RET(r, 2); }
 
 // ---- screenshots, through the game's own device: SHOT=frame[,frame...] writes work/port/shot-<frame>.bmp

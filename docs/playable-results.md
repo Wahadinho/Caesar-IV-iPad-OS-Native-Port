@@ -55,7 +55,7 @@ What a slide does is settled when it begins, so letting go of Option halfway doe
 - A Magic Mouse reports its slides exactly like a trackpad, so they now move the map, and it can't pinch. Switch the trackpad controls off to zoom with it.
 - Option-drag turns the view with a mouse as well. Before, Option made no difference.
 
-"Trackpad Controls" in the Caesar IV menu switches all of this off, and the choice is remembered. A slide then zooms, as it did before.
+"Trackpad controls" in the Settings window (Command-comma) switches all of this off, and so does "Trackpad Controls" in the Caesar IV menu. The choice is remembered. A slide then zooms, as it did before.
 
 The gestures are in `port/trackpad.c`. They move the game's own camera, so its limits and map edges still apply. The game's city screen knows which control is under the pointer, and that decides between map and list.
 
@@ -138,7 +138,9 @@ After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/pat
 
 ## Tools for finding faults
 
-- `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup` and `trackpad` (see `port/main.m`). `TRACE=trackpad` logs what the camera does, and `TRACKPAD=0` or `1` overrules the menu's setting.
+- `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup`, `trackpad`, `battery 1` or `0` (pretend to be on battery), `battery30` (the setting) and `settings` (writes a picture of the Settings window to `work/port/settings.png`); see `port/main.m`. `TRACE=trackpad` logs what the camera does. `TRACKPAD`, `BATTERY30` and `ON_BATTERY` set to `0` or `1` overrule the settings and the power cable.
+- `PORT_LOG=<file>` keeps a test's log apart, so it doesn't overwrite the log of a game being played at the same time.
+- `python3 tools/measure.py` measures processor, energy, graphics time, memory and wake-ups in phases of a run, and how long loading took (see its first lines).
 - `HEAPCHECK=1 port/run.sh` reports memory that is used after it was freed, or freed twice.
 - `work/venv/bin/python tools/difftest_fast.py --pe work/lift/C4l.exe --gen work/lift/gen2 --cases 25 --seed 4 <address> ...` compares functions with the original machine code.
 - `tools/ehdiff.sh` compares exceptions with Microsoft's handler.

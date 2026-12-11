@@ -3,6 +3,8 @@
 #import <AppKit/AppKit.h>
 #include <math.h>
 #import <QuartzCore/QuartzCore.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #include <execinfo.h>
 #include <pthread.h>
 #include <signal.h>
@@ -130,11 +132,40 @@ static double scale(void);
 static NSWindow *win; static GameView *view; static int full; static uint32_t win_h; static int closing;
 static NSString *const NO_TRACKPAD = @"NoTrackpadControls";     // the menu's setting; TRACKPAD=0 or 1 overrules it
 static int trackpad(void) { const char *t = getenv("TRACKPAD"); return t ? atoi(t) : ![NSUserDefaults.standardUserDefaults boolForKey:NO_TRACKPAD]; }
+extern char port_root[];
+static NSString *const BATTERY30 = @"ThirtyFramesOnBattery";   // the Settings window's, on unless the player unchecks it; BATTERY30=0 or 1 overrules it
+static int battery30(void) { const char *t = getenv("BATTERY30"); return t ? atoi(t) : [NSUserDefaults.standardUserDefaults boolForKey:BATTERY30]; }
+static int on_battery(void) {                   // ON_BATTERY=1 or 0 stands in for the power cable
+    const char *t = getenv("ON_BATTERY"); if (t) return atoi(t);
+    CFTypeRef i = IOPSCopyPowerSourcesInfo(); int on = i && CFEqual(IOPSGetProvidingPowerSourceType(i), CFSTR(kIOPMBatteryPowerKey)); if (i) CFRelease(i); return on;
+}
+double port_frame_limit(void) { return battery30() && on_battery() ? 30 : 60; }
+double port_seconds(void) { static double t0; double t = CACurrentMediaTime(); if (!t0) t0 = t; return t - t0; }     // since the start
+// The Settings window, Command-comma: the port's own options, apart from the game's
+static NSWindow *settings; static NSButton *trackpad_box, *battery_box;
+static NSView *setting(NSButton *box, NSString *note) {      // a checkbox with a note under it
+    NSTextField *t = [NSTextField wrappingLabelWithString:note]; t.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; t.textColor = NSColor.secondaryLabelColor; t.preferredMaxLayoutWidth = 300;
+    NSStackView *n = [NSStackView stackViewWithViews:@[t]]; n.edgeInsets = NSEdgeInsetsMake(0, 20, 0, 0);
+    NSStackView *v = [NSStackView stackViewWithViews:@[box, n]]; v.orientation = NSUserInterfaceLayoutOrientationVertical; v.alignment = NSLayoutAttributeLeading; v.spacing = 4; return v;
+}
+static void settings_state(void) { trackpad_box.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; battery_box.state = battery30() ? NSControlStateValueOn : NSControlStateValueOff; }
+static void make_settings(id target) {
+    if (settings) return;
+    trackpad_box = [NSButton checkboxWithTitle:@"Trackpad controls" target:target action:@selector(switchTrackpad:)];
+    battery_box = [NSButton checkboxWithTitle:@"30 frames a second on battery" target:target action:@selector(switchBattery30:)];
+    NSStackView *all = [NSStackView stackViewWithViews:@[setting(trackpad_box, @"Slide two fingers to move the map, pinch to zoom and twist to turn. Hold Option while sliding to tilt."),
+        setting(battery_box, @"Uses less power and keeps the Mac cooler. While the map moves, the game still runs at 60. Unchecked, it always runs at 60.")]];
+    all.orientation = NSUserInterfaceLayoutOrientationVertical; all.alignment = NSLayoutAttributeLeading; all.spacing = 16; all.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
+    settings = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 160) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    settings.title = @"Settings"; settings.releasedWhenClosed = NO; settings.contentView = all; [settings setContentSize:all.fittingSize]; [settings center];
+}
 @interface GameDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate> @end
 @implementation GameDelegate
 - (BOOL)windowShouldClose:(id)s { closing = 1; return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { closing = 1; return NSTerminateCancel; }
-- (void)switchTrackpad:(id)s { [NSUserDefaults.standardUserDefaults setBool:trackpad() forKey:NO_TRACKPAD]; }
+- (void)switchTrackpad:(id)s { [NSUserDefaults.standardUserDefaults setBool:trackpad() forKey:NO_TRACKPAD]; settings_state(); }
+- (void)switchBattery30:(id)s { [NSUserDefaults.standardUserDefaults setBool:!battery30() forKey:BATTERY30]; settings_state(); }
+- (void)showSettings:(id)s { make_settings(self); settings_state(); [settings makeKeyAndOrderFront:nil]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)i { if (i.action == @selector(switchTrackpad:)) i.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; return YES; }
 @end
 void *port_view(uint32_t hwnd) {                  // the NSView for a guest window, made on first use
@@ -192,7 +223,7 @@ static void scrolled(int begins, int fingers, int option, double dx, double dy) 
     if (fingers && trackpad()) { port_slide(begins, option, dx, dy, view.bounds.size.height); return; }
     static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
 }
-// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk; frame type text; frame fps n; frame option 1", in game pixels (< in a text is backspace). They are posted as Mac events
+// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk; frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window)", in game pixels (< in a text is backspace). They are posted as Mac events
 // and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart. "trackpad" is the menu's command. "slide dx dy", "glide dx dy" (after a slide), "pinch ratio", "twist degrees" and "wheel notches" act where the
 // pointer is, over 20 frames; AppKit has no way to make such events, so these start one step later.
 extern uint32_t port_frames; enum { SCRIPTED = 4242 }; static NSEventModifierFlags held;
@@ -212,6 +243,12 @@ static void scripted(const char *s) {
     else if (!strcmp(w, "fps")) setenv("FPS", s + at + n + 1, 1);
     else if (!strcmp(w, "slide") || !strcmp(w, "glide") || !strcmp(w, "pinch") || !strcmp(w, "twist")) { gx = gy = degrees = 0, ratio = 1, left = FRAMES, glides = w[0] == 'g'; if (w[0] == 's' || glides) sscanf(s + at + n, "%lf %lf", &gx, &gy); else sscanf(s + at + n, "%lf", w[0] == 'p' ? &ratio : &degrees); }
     else if (!strcmp(w, "trackpad")) [NSApp sendAction:@selector(switchTrackpad:) to:nil from:nil];      // the menu's command: on to off, and back
+    else if (!strcmp(w, "battery30")) [NSApp sendAction:@selector(switchBattery30:) to:nil from:nil];  // the Settings window's checkbox
+    else if (!strcmp(w, "battery")) setenv("ON_BATTERY", s + at + n + 1, 1);
+    else if (!strcmp(w, "settings")) {          // a picture of the Settings window, without showing it
+        make_settings(NSApp.delegate); settings_state(); NSView *v = settings.contentView; [v layoutSubtreeIfNeeded]; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
+        [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s/work/port/settings.png", port_root] atomically:YES];
+    }
     else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
     else if (!strcmp(w, "option")) { held = atoi(s + at + n) ? NSEventModifierFlagOption : 0; [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:58] atStart:NO]; }
     else if (!strcmp(w, "up")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeLeftMouseDragged, x, y); kind = 1; up = (int)port_frames + 4; }
@@ -219,7 +256,7 @@ static void scripted(const char *s) {
     else if (!strcmp(w, "rup")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeRightMouseDragged, x, y); kind = 2; up = (int)port_frames + 4; }
     else if (!strcmp(w, "down")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); post_mouse(NSEventTypeLeftMouseDown, x, y); }
     else { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); if (strcmp(w, "move")) { kind = w[0] == 'r' ? 2 : 1; post_mouse(kind == 1 ? NSEventTypeLeftMouseDown : NSEventTypeRightMouseDown, x, y); up = (int)port_frames + 4; } }
-    port_log("input at frame %u: %s", port_frames, w); const char *q = strchr(s + at, ';'); at = q ? (size_t)(q + 1 - s) : strlen(s);
+    port_log("input at frame %u: %s, %.2f s", port_frames, w, port_seconds()); const char *q = strchr(s + at, ';'); at = q ? (size_t)(q + 1 - s) : strlen(s);
 }
 static void pump(void) {
     static BOOL turning;
@@ -228,6 +265,7 @@ static void pump(void) {
         fit_window(); const char *script = getenv("INPUT"); if (script && win) scripted(script);
         for (NSEvent *e; (e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES]); ) {
             if (script && e.timestamp != SCRIPTED) { if (e.type == NSEventTypeAppKitDefined || e.type == NSEventTypeSystemDefined) [NSApp sendEvent:e]; continue; }
+            if (settings && e.window == settings) { [NSApp sendEvent:e]; continue; }     // keys there are the window's, not the game's
             BOOL in = win && e.window == win && NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], view.bounds);
             switch (e.type) {
             case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: if (win && e.window == win) mouse(0x200, e); break;
@@ -282,10 +320,11 @@ static void on_exit_(int code) { port_log("exit %d", code); }
 char port_root[1024];
 int main(int argc, char **argv) {
     realpath(".", port_root);
-    setvbuf(stdout, 0, _IOLBF, 0); logf_ = fopen("work/port/port.log", "w");
+    setvbuf(stdout, 0, _IOLBF, 0); logf_ = fopen(getenv("PORT_LOG") ?: "work/port/port.log", "w");     // PORT_LOG: tests beside a game being played
     @autoreleasepool {
+        port_seconds(); [NSUserDefaults.standardUserDefaults registerDefaults:@{ BATTERY30: @YES }];
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
+        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
         [NSApp finishLaunching];
     }
     struct sigaction sa = { 0 }; sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_ONSTACK; static char alt[1 << 20]; stack_t ss = { alt, sizeof alt, 0 }; sigaltstack(&ss, 0);

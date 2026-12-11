@@ -16,7 +16,7 @@ State: the game can be played: missions, building, saving and loading work. Resu
 
 - `port/play.sh` plays with sound and no time limit. `port/go.sh` builds, then runs for `T` seconds (default 60); `port/run.sh` only runs.
 - Test without disturbing the user: `BEHIND=1 NO_DIALOGS=1 T=20 INPUT="200 key 27; 500 key 27; 900 click 640 491" SHOT=1400 port/go.sh`. `INPUT` is frame, action, game pixels, and also mutes the sound; other actions are `rclick`, `move`, `down`, `up`, `type <text>` and `fps <n>` (see `port/main.m`). `SHOT` writes `work/port/shot-01400.bmp`.
-- Set `FPS=60` when `INPUT` has frame numbers, otherwise loading screens run too fast for the clicks. `HEAPCHECK=1` finds use after free and double frees.
+- Set `FPS=60` when `INPUT` has frame numbers: the port's own limit drops to 30 on battery, which would move the clicks. Set `PORT_LOG=<file>` when the user may be playing at the same time. `HEAPCHECK=1` finds use after free and double frees.
 - After a change to `port/lift.flags` or the `recomp_types.h` part of `port/patch_runtime.py`, recompile the translated code with `port/lift_cc.sh` (steps 3 and 4 in the results page), then check with `tools/difftest_fast.py` and `tools/ehdiff.sh`.
 - Fixes to the original game's own bugs go in `tools/patch_game.py`, then retranslate.
 
