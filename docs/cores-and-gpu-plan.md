@@ -103,6 +103,35 @@ The profile of loading is `work/port/measure/load1.sample`. The profiler slowed 
 - Other cities than Caralis. Any city can be checked with `ANIMTABLES=check`.
 - Saved games. Like the pictures, they aren't the same between two runs, for the same reason.
 
+## Big city profile, 12 December 2026
+
+Three completed cities from HeavenGames (Caesar IV downloads, "Completed Cities") were added as saves in `work/port/user/game/Data/Saved Games/`. The port's own saves go there, and `original/` is never written. The cities are Roma et Nero (60,240 people), Roma – Trade Empire (35,000) and Nicomedia (15,550). The downloads are kept in `work/cities/`.
+
+Roma et Nero, 1280x800 window, frame limit 60, measured with `tools/measure.py`:
+
+| Roma et Nero | Frames a second | Per frame | Processor |
+|---|---|---|---|
+| Paused (drawing only) | 14 | about 70 ms | 108% |
+| Normal speed | 8 | about 125 ms | 109% |
+| Fast (the speed it was saved at) | 5 | about 200 ms | 106% |
+
+One core does almost everything, and people visibly jump instead of walking. About 6,000 draws and 1,750 skeletons a frame, against about 2,080 and 200 in Caralis. Loading takes 35 to 42 s.
+
+Where the time goes:
+
+- **At fast speed:** the simulation is 69% of the game's thread (people, buildings, route-finding: "Pathing/Distributed/RepathInterval", hash tables), drawing 24%, presenting 6%. The simulation's time is spread over many functions, none above 3%; the hottest walk linked lists in the game's own hash tables.
+- **Paused, drawing only:** skeletons 35% (Granny's sampling 23%), the walk of the scene 30%, updating bounds 11%, Microsoft's effect library (D3DX) 11%, our Direct3D layer and mtld3d about 4%. Skeletons are worked out every frame even while the game is paused.
+
+Tried and not adopted: link-time optimisation of the translated game (ThinLTO, built in `work/lift/lto`, run with `BIN=work/port/caesar4-lto`). Roma et Nero stayed at 14, 8 and 5 frames a second, and Caralis without a frame limit went from 62 to 63–67. Calls between translated functions are not the cost; the work is the game's own.
+
+What this means for the stages:
+
+- Making the translated code faster in general won't make a big city smooth. Only spreading the work over cores, or replacing parts with our own code, can.
+- Skeletons on all cores (stage 3, after stage 2) would take about a third off drawing in every city.
+- Our own walk of the scene (stage 4) would take on the next 40%.
+- Simulation and drawing side by side on two cores (stage 7) is the only stage that shortens the simulation's part of a frame; at fast speed in Roma et Nero that is the larger part.
+- The mtld3d production build can save at most a few percent, because our Direct3D layer and mtld3d are about 4% here.
+
 ## Open questions
 
 - How many effect passes a frame has, and how often the instanced path is used.
