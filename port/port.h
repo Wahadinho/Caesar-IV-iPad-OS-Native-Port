@@ -13,7 +13,7 @@ extern const port_dll_t port_dlls[];          // the translated DLLs (work/port/
 uint32_t port_export(const char *name);       // a translated DLL's function, or 0
 uint32_t port_proc_address(uint32_t base, uint32_t name);
 
-extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[], port_skeleton_shims[];
+extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[], port_skeleton_shims[], port_pulse_shims[];
 
 // strings: a guest UTF-16 string as UTF-8 in this thread's scratch, and back into a guest buffer
 char *port_utf8(uint32_t wide, char *out, size_t n);
@@ -38,6 +38,7 @@ void port_parallel_on(size_t n, int threads, void (*job)(void *ctx, size_t i), v
 // skeletons.c: Granny sampled on several threads (plan A steps 3 and 4)
 void port_skeletons_init(void); void port_skeletons_report(const char *when);
 int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 sample ahead, 2 check, 3 step 3's resample check
+void port_pulses_init(void);                  // pulses.c: TRACE=pulses counts the simulation's thinking each frame
 int port_skeletons_sample(const uint32_t args[6]);      // before each sample the game makes (animtables.c's hook): 1 if made ahead
 void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes itself
 uint32_t port_skeletons_scratch(void);        // inside a job: this slot's own scratch pose

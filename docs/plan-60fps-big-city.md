@@ -130,6 +130,64 @@ From stage 2 on, "frames" depends on how much of the thread the simulation gets.
 - **Check:** `tools/difftest_fast.py`, `tools/ehdiff.sh`, the same pictures when paused. Measure the two builds in turns, as plan A did.
 - **Power:** the same watts at more frames. Per frame about 10% less energy.
 
+### Stage 1 results, 12 December 2026
+
+**The per-thread lookup costs less than the profile said.**
+
+- With skeletons sampled on one thread in both builds, the one-thread build beat the threads build by 2–6% at every speed, in two rounds. In Roma et Nero, paused, that was 13.4 and 12.9 frames a second against 12.6 and 12.4. In Caralis it was 49.4 and 48.9 against 48.2 and 47.1.
+- Translated code now finds its thread's block through the thread register, as `pthread_getspecific` does: three instructions inline instead of a call to `_tlv_get_addr` (`MACHINE_OF_THREAD` in `port/patch_runtime.py`). Measured in turns, this gained about 1%, which is within the noise.
+- The rest of the gap is elsewhere. One candidate is the x87 stack and the lookup cache reached through the block. It is not looked into yet.
+
+**A string hash was 9% of the main thread at Normal speed, and is now done by host code.**
+
+- The game names its constants and goals by a case-blind FNV hash (0x479110) and looks them up while its people think: about 14,000 hashes a frame in Roma et Nero.
+- For each character, the C runtime's `towlower` fetched the thread's locale through four Windows calls: GetLastError, TlsGetValue, FlsGetValue and SetLastError.
+- `port/fast.c` does the same hash in a few instructions. It assumes the "C" locale, which the game never changes; under any other locale the game's own function runs.
+- It is entered at the translated function's start (`RECOMP_OVERRIDE`); everywhere else the test folds away. No game code changes.
+- **Check:** `FAST=check` compared 4.0 million hashes in the threads build and 2.2 million in the one-thread build with the game's own: 0 differ. `tools/difftest_fast.py` and `tools/ehdiff.sh` pass with the new header.
+
+**Measured in turns**, Roma et Nero with skeletons sampled ahead, as `play.sh` plays. Each cell is two rounds, in frames a second:
+
+| | Before | Lookup only | Lookup and hash |
+|---|---|---|---|
+| Paused | 16.2, 15.8 | 16.6, 15.6 | 16.3, 15.5 |
+| Slow | 8.3, 8.2 | 8.4, 8.1 | 9.3, 8.6 |
+| Normal | 4.4, 4.2 | 4.5, 4.3 | 5.1, 5.0 |
+| Caralis, no limit | 47.5, 45.0 | 47.4, 45.4 | 46.8, 46.1 |
+
+- At Normal speed that is about 16% more frames, and about 15% less energy per frame: 1.05 J instead of 1.24 J.
+- Paused and in Caralis nothing changes: neither thinks much.
+
+**What the simulation thinks** (`TRACE=pulses`, Normal speed, with the hash done by host code).
+
+- There is one pulser, with a wheel of 101 buckets. It runs one bucket a frame, at any frame rate.
+
+| | Roma et Nero | Caralis |
+|---|---|---|
+| Frame | 220–240 ms (counters on) | 21 ms |
+| Units thinking a frame | 4,560–4,630 | 128–132 |
+| Their time | 145–148 ms | 0.8 ms |
+| Route searches started a frame | 850–900, 71–73 ms | 0.2–0.3 |
+| Path finder steps a frame | 150,000–160,000, 17–18 ms (inside the searches) | about 100 |
+
+- **By class in Roma et Nero:**
+
+  | Class | A frame | Time |
+  |---|---|---|
+  | Plebs | 1,060–1,070 | 49–53 ms |
+  | Prefects | 690–700 | 26–29 ms |
+  | Equites | 375–380 | 26–28 ms |
+  | Figures | 1,360–1,420 | 26 ms |
+  | Tower guards | 310–325 | 5 ms |
+
+  Everything else adds less than 10 ms.
+- **Route searches are half the thinking.** A search takes about 80 µs, from the search's start to its result. Most come from people looking for the best building of a kind (`TGoalPathFindBest`, 440–450 a frame, 37–40 ms) and from walks to a given building (`TGoalPathToBuilding`, 290–360 a frame, 26–29 ms).
+- Fable's profile adds: walking along a found route (`TGoalMoveTo` and the movement under it) is about another 18% of the main thread.
+- **For stage 2:** in Roma et Nero a person searches roughly every fifth time it thinks. If people thought less often, these searches would shrink with them.
+- **For stage 6:** searches could also move to other cores. Each one reads the map and gives one route, but each runs inside its goal's think. Moving them would need the goal split at the search.
+- Not counted yet: how many frames a person waits for a route.
+- Not done yet from stage 1's list: exception landing pads use `setjmp`, which also saves the signal mask (`sigprocmask`, 0.8%); and the guest heap's lock (1.7%).
+
 ### Stage 2. Thinking follows the clock, not the frames
 
 This is the stage that makes every later one count. Without it, frames at Normal speed stop at about 9 a second.

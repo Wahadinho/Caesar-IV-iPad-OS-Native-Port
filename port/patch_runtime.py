@@ -17,8 +17,9 @@ recomp_types.h  the translated code's view of the machine, made faster: the regi
              A floating-point value that fits no integer becomes what the x87 makes of it.
              With -DRECOMP_THREADS (make THREADS=1), everything translated code keeps between instructions is per thread: the
              registers, the x87 stack and its control word, the SSE and MMX registers, the alias entry, the loop counter and the
-             lookup cache lie in one thread-local block. Clang finds its address once per function (one short call at entry),
-             so several threads can run translated code at once. Guest memory stays shared, as on Windows.
+             lookup cache lie in one block per thread, found through the thread register (MACHINE_OF_THREAD below), so several
+             threads can run translated code at once. Guest memory stays shared, as on Windows.
+             RECOMP_OVERRIDE: a few game functions are done by host code (port/fast.c), entered at the translated function's start.
 """
 import os, sys
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'third_party/pcrecomp/runtime/win32hle/')
@@ -33,9 +34,31 @@ def patch(name, subs, folder=R):
 REGS = 'eax ecx edx ebx esp ebp esi edi cur_func flag_k flag_a flag_b flag_cf'.split()
 PER_THREAD = 'fs_base gs_base fpu_cw mm xmm mxcsr stbuf stp sti64buf sti64p alias_entry backedges resolve_cache'.split()
 REG_LIST = 'uint32_t ' + ', '.join('r_' + r for r in REGS) + ';'
+# A thread's block is found through the thread register, as pthread_getspecific does, in a slot of ours: three instructions
+# where a _Thread_local cost a call to _tlv_get_addr at the entry of every translated function (5% of a big city's frame).
+# The function is const, so the compiler finds the block once per function, and never across a thread: nothing here
+# moves a running function to another thread. A thread's first use makes its block.
+MACHINE_OF_THREAD = r"""extern unsigned long recomp_machine_key;               /* host_lite.c: the pthread key of the slot */
+struct recomp_machine *recomp_machine_new(void);     /* host_lite.c: a zeroed block for a thread without one */
+static inline __attribute__((const, always_inline)) struct recomp_machine *recomp_machine_of_thread(void) {
+    unsigned long t; __asm__("mrs %0, tpidrro_el0" : "=r"(t));
+    struct recomp_machine *m = ((struct recomp_machine **)(t & ~7ul))[recomp_machine_key];
+    return __builtin_expect(m != 0, 1) ? m : recomp_machine_new();
+}
+#define g_machine (*recomp_machine_of_thread())
+"""
+# Game functions that host code does faster, entered as the translated function's first act: elsewhere the test
+# folds away. port/fast.c says what each does and how it was checked.
+OVERRIDES = r"""uint32_t port_hash_lower(uint32_t s, uint32_t seed); extern int port_fast_off;   /* port/fast.c */
+#ifdef RECOMP_GENERATED_CODE
+#define RECOMP_OVERRIDE(va) do { if ((va) == 0x00479110u && !port_fast_off) { eax = port_hash_lower(MEM32(esp + 4), MEM32(esp + 8)); esp += 4; RECOMP_REGS_OUT(); return; } } while (0)
+#else
+#define RECOMP_OVERRIDE(va) ((void)0)
+#endif
+"""
 def only_shared(a): return (a, '#ifndef RECOMP_THREADS\n' + a + '#endif\n')
 patch('recomp_types.h', [
-    ('extern RECOMP_HOSTDATA uint32_t g_eax, g_ecx, g_edx, g_esp;', '#ifdef RECOMP_THREADS\nstruct recomp_machine;     /* one per thread, completed below xmm_t */\nextern _Thread_local struct recomp_machine g_machine;\n'
+    ('extern RECOMP_HOSTDATA uint32_t g_eax, g_ecx, g_edx, g_esp;', '#ifdef RECOMP_THREADS\nstruct recomp_machine;     /* one per thread, completed below xmm_t */\n' + MACHINE_OF_THREAD
         + ''.join(f'#define g_{r} g_machine.r_{r}\n' for r in PER_THREAD) + '#else\nstruct __attribute__((aligned(64))) recomp_machine { ' + REG_LIST + ' };\nextern struct recomp_machine g_machine;\n#endif\n'
         + '\n'.join(f'#define g_{r} g_machine.r_{r}' for r in REGS)),
     only_shared('extern RECOMP_HOSTDATA uint16_t g_fpu_cw;\n'),
@@ -76,9 +99,10 @@ static inline int64_t fp_i64(double r) { return r >= -9223372036854775808.0 && r
     ('RECOMP_WEAK uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;\n', ''),
     ('#define RECOMP_FLAGS_OUT() (g_flag_k', '#define RECOMP_FLAGS_OUT() ((void)(__builtin_strstr("sub_006BE4F5 sub_21138955 sub_220123D5", __func__) && (RECOMP_FLAGS_OUT_REAL(), 1)))\n#define RECOMP_FLAGS_OUT_REAL() (g_flag_k'),
     ('extern RECOMP_HOSTDATA uint32_t g_cur_func;\n', '', 2),
+    ('#define RECOMP_ENTER(va) (g_cur_func = (va), RECOMP_FLAGS_IN())\n', OVERRIDES + '#define RECOMP_ENTER(va) RECOMP_OVERRIDE(va); (g_cur_func = (va), RECOMP_FLAGS_IN())\n'),
 ] + [(f'(*(volatile {t}*)ADDR(addr))', f'(*({t}*)ADDR(addr))') for t in ('uint8_t  ', 'uint16_t ', 'uint32_t ', 'uint64_t ', 'float    ', 'double   ')], os.path.join(R, '../recomp32/'))
 patch('host_lite.c', [
-    ('uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;', '#ifdef RECOMP_THREADS\n_Thread_local struct recomp_machine g_machine;     /* one per thread: mach_enter sets a new one up */\n#define HLE_PER_THREAD __thread\n#else\nstruct recomp_machine g_machine;\n#define HLE_PER_THREAD\n#endif'),
+    ('uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;', '#ifdef RECOMP_THREADS\nunsigned long recomp_machine_key;               /* each thread\'s block (recomp_types.h), freed when the thread ends */\n__attribute__((constructor)) static void machine_key(void) { pthread_key_t k; if (pthread_key_create(&k, free)) abort(); recomp_machine_key = k; }\nstruct recomp_machine *recomp_machine_new(void) {\n    void *m; if (posix_memalign(&m, 64, sizeof(struct recomp_machine))) abort();\n    memset(m, 0, sizeof(struct recomp_machine)); pthread_setspecific((pthread_key_t)recomp_machine_key, m); return m;\n}\n#define HLE_PER_THREAD __thread\n#else\nstruct recomp_machine g_machine;\n#define HLE_PER_THREAD\n#endif'),
     only_shared('double   g_stbuf[X87_RING], *g_stp = g_stbuf + X87_RING / 2;\nint64_t  g_sti64buf[X87_RING], *g_sti64p = g_sti64buf + X87_RING / 2;\n'),
     ('uint16_t  g_fpu_cw = 0x027F;\nuint16_t  g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;\nuint64_t  g_mm[8];\nxmm_t     g_xmm[8];\nuint32_t  g_mxcsr = 0x1F80;\nuint32_t  g_fs_base, g_gs_base;\n',
      'uint16_t  g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;\n#ifndef RECOMP_THREADS\nuint16_t  g_fpu_cw = 0x027F;\nuint64_t  g_mm[8];\nxmm_t     g_xmm[8];\nuint32_t  g_mxcsr = 0x1F80;\nuint32_t  g_fs_base, g_gs_base;\n#endif\n'),
