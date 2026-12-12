@@ -10,7 +10,7 @@ G := work/port/gen
 DLLS ?= granny2 d3dx9_29 mss32 mssmp3 binkw32
 MT := third_party/mtld3d/windows/target/native/aarch64-apple-darwin/release
 CF := -arch arm64 -std=gnu11 -O2 -g -Wall -Wno-unused-function -Wno-pointer-sign -Wno-comment -fwrapv -fno-strict-aliasing -DRECOMP_MEM_BASE=0x100000000000ull -DEH32_STANDALONE $(shell cat port/lift.flags) -I$(G) -I$(PC)/recomp32 -I$(W) -Iport -Iwork/port -I$(shell xcrun --show-sdk-path)/usr/include/libxml2
-OURS := main.o gdi.o wide.o misc.o crt.o audio.o d3d9.o xml.o script.o csharp.o nrbf.o dinput8.o trackpad.o animtables.o workers.o coreaudio.o heapcheck.o
+OURS := main.o gdi.o wide.o misc.o crt.o audio.o d3d9.o xml.o script.o csharp.o nrbf.o dinput8.o trackpad.o animtables.o workers.o skeletons.o coreaudio.o heapcheck.o
 THEIRS := hle_path.o kernel32_ext.o user32.o winmm.o ole32.o advapi32.o wsock32.o pe_loader.o storage.o dinput.o dsound.o
 PATCHED := guest_mem.o host_lite.o module.o kernel32_crt.o kernel32.o
 ifdef THREADS
@@ -39,6 +39,9 @@ $(addprefix $(O)/,$(PATCHED) tables.o): $(O)/%.o: $(G)/%.c | $(G)/stamp $(O)
 $(O)/eh_mac.o: tools/host/eh_mac.c | $(G)/stamp $(O)
 	xcrun clang $(CF) -w -c $< -o $@
 $(O)/d3d9.o: $(G)/d3d9_gen.inc
+$(O)/skeletons.o: $(G)/granny_timers.inc
+$(G)/granny_timers.inc: port/granny_timers.py $(wildcard work/lift/dll/granny2/recomp_0*.c) | $(G)/stamp
+	python3 $< work/lift/dll/granny2 > $@.new && mv $@.new $@
 $(G)/d3d9_gen.inc: port/gen_d3d9.py | $(G)/stamp
 	python3 $< $@
 $(G)/tables.c: port/link_tables.py $(wildcard work/lift/dll/*.entries.json) work/lift/gen2/recomp_dispatch.c $(G)/dlls.txt | $(G)/stamp

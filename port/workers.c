@@ -16,6 +16,8 @@
 int port_worker_cap(void);                     // main.m: threads to use now (Low Power Mode, heat)
 
 __thread int port_worker;                      // this thread runs a job: imports are checked, and it never hands the machine over
+static __thread int t_slot;                     // the slot this thread's batch borrowed (0 outside a batch, and in today's build)
+int port_worker_slot(void) { return t_slot; }
 
 // Windows functions a job may call: their shims keep no state, or take their own lock (the guest heap)
 static const char *const ANY_THREAD[] = { "HeapAlloc", "HeapFree", "HeapReAlloc", "HeapSize", "GetProcessHeap", "GetLastError", "SetLastError",
@@ -54,6 +56,7 @@ static void batch(void *w_, size_t b) {
     if (!g_stp) g_stp = g_stbuf + X87_RING / 2, g_sti64p = g_sti64buf + X87_RING / 2;       // a thread new to translated code
     memcpy(keep, &g_machine, sizeof keep), memcpy(st, g_stp, sizeof st), memcpy(sti, g_sti64p, sizeof sti);
     g_esp = slot[s].top, g_fs_base = slot[s].tib, g_fpu_cw = 0x027F, g_mxcsr = 0x1F80;
+    int was_slot = t_slot; t_slot = s;
 #endif
     int was = port_worker; port_worker = 1;
     size_t z = pthread_get_stacksize_np(pthread_self()), l = atomic_load(&least_stack);
@@ -66,7 +69,7 @@ static void batch(void *w_, size_t b) {
 #ifdef RECOMP_THREADS
     double *stp = ((struct recomp_machine *)keep)->r_stp; int64_t *sti64p = ((struct recomp_machine *)keep)->r_sti64p;
     memcpy(&g_machine, keep, sizeof keep), memcpy(stp, st, sizeof st), memcpy(sti64p, sti, sizeof sti);
-    atomic_store(&slot[s].busy, 0);
+    t_slot = was_slot; atomic_store(&slot[s].busy, 0);
 #endif
 }
 
@@ -76,6 +79,19 @@ static int cap(void) {
     return env ? env : port_worker_cap();
 #else
     return 1;
+#endif
+}
+
+// How many slots a port_parallel of n jobs may use, made now: a caller that gives each slot something of its own (a scratch pose)
+// makes that many first, on this thread
+int port_worker_slots(size_t n) {
+#ifdef RECOMP_THREADS
+    int k = cap(); if ((size_t)k > n) k = (int)n;
+    if (k > 32) k = 32;
+    if (k < 1) k = 1;
+    make_slots(k); return slots;
+#else
+    (void)n; return 1;
 #endif
 }
 

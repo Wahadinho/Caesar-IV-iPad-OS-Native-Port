@@ -30,6 +30,12 @@ void port_parallel(size_t n, void (*job)(void *ctx, size_t i), void *ctx);
 uint32_t port_worker_call(uint32_t va, int n, const uint32_t *args);
 void port_workers_test(void);
 size_t port_stack_used(void (*job)(void *ctx, size_t i), void *ctx, size_t i);    // host stack one job needs
+int port_worker_slot(void);                   // inside a job: which borrowed slot (stack, thread block) it runs on, 0 to port_worker_slots(n) - 1
+int port_worker_slots(size_t n);              // the slots a port_parallel of n jobs may use; makes them first
+// skeletons.c: Granny sampled on several threads (plan A steps 3 and 4)
+void port_skeletons_init(void); void port_skeletons_report(const char *when);
+void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes (animtables.c's hook)
+uint32_t port_skeletons_scratch(void);        // inside a job: this slot's own scratch pose
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock

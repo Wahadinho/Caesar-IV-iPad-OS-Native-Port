@@ -70,7 +70,7 @@ int port_camera_moved(void) {                  // since the last frame; the fram
     int moved = memcmp(now, was, sizeof now) != 0; memcpy(was, now, sizeof now); return moved;
 }
 static void city_input(void) {                 // then the game's own, on the same stack frame
-    static int ready; if (!ready) ready = 1, port_log("city ready at frame %u, %.2f s", port_frames, port_seconds()), port_animtables_report("when the city was ready");      // for measuring how long loading takes
+    static int ready; if (!ready) ready = 1, port_log("city ready at frame %u, %.2f s", port_frames, port_seconds()), port_animtables_report("when the city was ready"), port_skeletons_report("when the city was ready");      // for measuring how long loading takes
     uint32_t form = g_ecx, eax = g_eax, edx = g_edx; take(form); g_ecx = form, g_eax = eax, g_edx = edx; recomp_lookup(CITY_INPUT)();
 }
 static void wheel_zoom(void) {                 // a panel that doesn't scroll passes the wheel on to the map; not for a slide

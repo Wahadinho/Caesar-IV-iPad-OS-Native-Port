@@ -168,6 +168,7 @@ Measured with `tools/measure.py` in Caralis and the main menu, hidden window of 
 - `TRACE=counts` logs draws and skeletons per frame, and the time spent working out animation tables (`port/animtables.c`).
 - `ANIMTABLES=0` turns off the animation table cache (`work/port/cache/animation-tables.bin`); `ANIMTABLES=check` works every table out anyway and compares it with the kept one. Deleting the file empties the cache.
 - `WORKERS=<n>` caps the threads `port_parallel` uses in the THREADS=1 build, and `WORKERS=1` keeps everything on the game's thread. `WORKERS=test` checks translated maths run in parallel against the same run one call at a time; `WORKERS=guard` checks that a job can't call an unsafe Windows function. See [plan A](plan-a-skeletons-on-all-cores.md).
+- `SKELETONS=check` samples each model the game samples again, on all worker slots at once, and compares the results bit for bit (THREADS=1 build; in today's build one after another).
 - `PORT_LOG=<file>` keeps a test's log apart, so it doesn't overwrite the log of a game being played at the same time.
 - `python3 tools/measure.py` measures processor, energy, graphics time, memory and wake-ups in phases of a run, and how long loading took (see its first lines).
 - `HEAPCHECK=1 port/run.sh` reports memory that is used after it was freed, or freed twice.

@@ -63,7 +63,7 @@ The change is made in `port/patch_runtime.py`, behind a switch, so the current b
 
 ### 3. Make Granny safe to call at once (half a day)
 
-- **Granny's built-in timers.** Granny times its own functions through a global "current block" pointer and shared counters. The game never reads them; there is no import that could. They are switched off in Granny's translated code, which makes no other difference.
+- **Granny's built-in timers.** Granny times its own functions through a global "current block" pointer and shared counters. The game never reads them; there is no import that could. They are switched off in Granny's translated code, which makes no other difference. *Changed when built: they are registered ahead of time instead. See "Step 3: done".*
 - **One-time setup.** Granny's one-time setup (its choice of SIMD routines) already runs in the first frames, which stay on one thread.
 - **Scratch poses.** Each worker gets its own scratch pose, created with the same Granny call the game uses. The game's single shared one (at 0xD1A014) is not used by workers.
 
@@ -151,6 +151,33 @@ The THREADS=1 build can run translated code on all cores. Nothing in the game us
 | Both builds: Caralis at the fastest speed | Loads and plays, no faults |
 
 **Not checked yet:** Low Power Mode and heat. They are read through `NSProcessInfo` at every batch but weren't simulated.
+
+## Step 3: done, 12 December 2026
+
+Granny's sampling is safe to run on several threads at once. The game doesn't do that yet; that is step 4.
+
+**Granny's timers.** Granny times 110 of its own functions. Each registers its timer the first time it runs: it sets a flag, takes the next record of a table and keeps its address. Two threads doing that at once could use a record that is still zero, and so write near address zero.
+
+`port_skeletons_init` registers all 110 at the start, through Granny's own function. `port/granny_timers.py` finds them in Granny's translated code and checks each has the expected instructions; the build writes the list to `work/port/gen/granny_timers.inc`.
+
+After that, threads share only Granny's statistics: the "current timer" pointer and the counters. Every value that pointer ever holds is a registered record, so every write stays inside Granny's timer table, and the game never reads it.
+
+Switching the timers off instead would have meant changing 110 places in Granny's code. It would save the clock reads, about 1% of a big-city frame, which isn't worth that change now.
+
+**The scratch pose.** Each worker slot gets its own (`port_skeletons_scratch`), made with `GrannyNewLocalPose` as the game makes its one shared pose, and grown the same way.
+
+**Granny's choice of SIMD routines.** It is made once on loading. Two threads making it at once would write the same four values.
+
+**`SKELETONS=check`.** After each sample the game makes, the same model is sampled again on every worker slot at once, each into a pose of its own. Each result is compared with the game's, bit for bit. The game's sample has already moved the animations' clocks on, so sampling again only reads them. Every 5,000 samples the log says how many differed, and how much host stack one sample needed.
+
+| City | Samples | Sampled again | Threads | Differ | Host stack a sample needs |
+|---|---|---|---|---|---|
+| Caralis, fastest speed | 95,000 | 378,000 | up to 12 | 0 | at most 4 KB (GCD's threads have 512 KB) |
+| Roma et Nero, normal speed | 930,000 | 5.3 million | up to 12 | 0 | at most 4 KB |
+
+In both runs, no timer was registered after the start. Today's build runs the same check one copy at a time: 95,000 samples in Caralis, 0 differ.
+
+**Not covered.** Two different models sampled at once. The check samples one model on many threads, so it tests Granny's shared state, the scratch poses and the stacks, but not whether one model's sampling disturbs another's. Step 4's check compares the whole frame.
 
 ## Risks
 
