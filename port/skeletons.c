@@ -36,6 +36,18 @@
 // models sampled ahead that the walk then did not sample. SKELETONS=resample is step 3's check: each sample the game makes is
 // made again on every worker slot at once and compared. SKELETONS_FILL=1 (with check) fills our pose with a pattern before sampling:
 // if nothing differs, Granny doesn't read what the pose held, so it needn't start as a copy of the game's.
+// Kept samples (SKELETONS_REUSE, on unless 0, with sampling ahead and in check mode). A sample is a function of its arguments, the
+// model instance, the bindings in its ring, its controls' first 0x6C bytes, and Granny's data: skeletons, animations and their
+// detail tables. Plan A's audit showed it writes only the pose, the scratch pose and the controls' first 0x6C bytes. So a model
+// whose arguments, model, bindings and controls are byte for byte as at its last sample, while no animation table and no Granny
+// file changed (port_granny_changes) and its result pose still holds what that sample wrote (a checksum), keeps those bones: its
+// controls get the bytes that sample left. While the game is paused, every model is such a model from its third frame on. All this
+// happens only while the walk's clock stands where it was the frame before (the game is paused): when it moves, no animated model
+// could keep its sample, so nothing is tested or noted and the frame costs what it did before. A model
+// that will likely keep its sample (its controls as at its last sample, its clock where the walk sets it) is left out of the batch;
+// at its turn the full test decides. Only the game's own Update reads the scratch pose (0xD1A014), and only to give it to the
+// sample, so it may be left as it is. SKELETONS=check tests every sample this way, lets the game sample anyway and compares the
+// bones and controls bit for bit with what keeping would have given.
 // TRACE=controls counts calls to Granny's control functions on a model sampled ahead that is still waiting for its turn: such a
 // call would see its clock early. SKELETONS_AUDIT=<n> runs the nth batch on this thread alone and compares all writable guest memory
 // with a copy from before: every byte the batch wrote outside what is expected is logged.
@@ -58,6 +70,7 @@ enum { REGISTER = 0x500423E0, TIMERS_MADE = 0x500890E0, TIMER_NOW = 0x5006F4A0, 
     SKELETAL = 0x009ACBF4, UPDATE = 0x0063B1B0, NEEDS_UPDATE = 0x006063B0, // SkeletalTransform's table, its Update and "needs update" (flag 4 at 0x1A)
     T_ALWAYS = 0x10, T_FLAGS = 0x1A, T_BONES = 0xD8, T_MODEL = 0xDC, T_RESULT = 0xE4,     // a SkeletalTransform, as Update reads it
     T_ANIMS = 0x120, T_ANIMS_END = 0x124, T_SPEED = 0x12C, T_UNTIL = 0x134, T_ERROR = 0x138,
+    IMPORT_FREE_MODEL = 0xF3C2AC, FREE_MODEL = 0x50056570,                // the game's import of FreeModelInstance, and Granny's
     SLOTS = 32 };                              // as many as workers.c has
 
 static int mode = -1;                          // 0 old order, 1 sample ahead, 2 check, 3 step 3's resample check
@@ -75,6 +88,9 @@ int port_skeletons_mode(void) {
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 static uint32_t timers_at_start;
+static int reuse;                              // samples kept (SKELETONS_REUSE)
+static int still;                              // the walk's clock is where it was last frame (the game is paused): only then are samples kept or noted
+static uint32_t clock_now, clock_frame;
 static void install_watch(void);
 void port_skeletons_init(void) {
     int made = 0;
@@ -90,7 +106,10 @@ void port_skeletons_init(void) {
         port_log("skeletons: not the game or granny2.dll we know; sampling in the old order"); mode = 0; return;
     }
     MEM32(IMPORT_CLOCK) = hle_resolve("Granny::SetModelClock");
+    const char *e = getenv("SKELETONS_REUSE"); reuse = !e || atoi(e) > 0;
     if (port_trace("controls")) install_watch();
+    else if (reuse && MEM32(IMPORT_FREE_MODEL) != FREE_MODEL) { port_log("skeletons: the game's import of FreeModelInstance is not where we know it; no samples kept"); reuse = 0; }
+    else if (reuse) MEM32(IMPORT_FREE_MODEL) = hle_resolve("Granny::FreeModelInstance");
 }
 
 // ---- each slot's own scratch pose, and our own world poses: made and grown on the game's thread before a batch
@@ -126,9 +145,10 @@ static int pose_differs(uint32_t a, uint32_t b, uint32_t bones, uint32_t *bone, 
 }
 
 // ---- the batch: the models of this walk sampled ahead
-enum { WAITING, USED, CHANGED, CHECKED };
-typedef struct { uint32_t item, model, bones, result, error, index, first, n; int state, restored; } early_t;
+enum { WAITING, USED, CHANGED, CHECKED, FORESEEN };   // FORESEEN: likely to keep its last sample, so left out of the batch
+typedef struct { uint32_t item, model, bones, result, error, index, first, n; int state, restored; uint32_t rec; int kept; } early_t;
 static early_t *ent; static uint32_t nent, ent_room;
+static uint32_t *todo, ntodo, todo_room;                 // the entries a batch samples
 static uint32_t *ctl; static uint32_t nctl, ctl_room;    // their controls, in the order of each model's ring
 static uint8_t *after, *before;                          // CONTROL_BYTES of each: as our sample left them; in check mode, as they were
 static pose_t *pose; static uint32_t npose;              // our world pose for each
@@ -145,7 +165,75 @@ static early_t *waiting(uint32_t key) {         // the model, or a control of th
     uint32_t v = live && hash ? hget(key) : 0; return v && ent[v - 1].state == WAITING ? &ent[v - 1] : NULL;
 }
 
-static struct { uint64_t samples, batches, early, used, changed, late, unused, old, speed, shared, ns, checked, differ, clocks, restore, frames, behind, starts, small; } st;
+static struct { uint64_t samples, batches, early, used, changed, late, unused, old, speed, shared, ns, checked, differ, clocks, restore, frames, behind, starts, small,
+    kept, kept_ahead, foreseen, foreseen_missed, keep_ns, k_checked, k_differ; } st;
+
+// ---- kept samples: each model's last sample, its inputs and what it left (rec_t), found by the model's address
+enum { RC = 4, MODEL_BYTES = 0x40, BIND_BYTES = 0x40, RECS_MOST = 1 << 17 };
+typedef struct {
+    uint32_t model, bones, result, error, gen, n; uint64_t pose; int ok;
+    uint32_t ctl[RC]; uint8_t m[MODEL_BYTES], b[RC][BIND_BYTES], in[RC][CONTROL_BYTES], out[RC][CONTROL_BYTES];
+} rec_t;
+static rec_t *recs; static uint32_t nrecs, recs_room;
+static struct { uint32_t key, val; } *rh; static uint32_t rmask;
+static uint32_t rec_of(uint32_t model, int make) {          // its record + 1, or 0; records are made only on the game's thread
+    if (!model) return 0;
+    if (!rh) { if (!make) return 0; rmask = 4095, rh = calloc(rmask + 1, sizeof *rh); }
+    for (uint32_t h = (model * 2654435761u) & rmask;; h = (h + 1) & rmask) {
+        if (rh[h].key == model) return rh[h].val;
+        if (rh[h].key) continue;
+        if (!make) return 0;
+        if (nrecs >= RECS_MOST) { static int said; if (!said++) port_log("skeletons: %u models remembered; no more samples kept for new ones", nrecs); return 0; }
+        if (nrecs + 1 > (rmask + 1) / 2) {         // grow the table, then look again
+            uint32_t old = rmask + 1; void *was = rh; rmask = 2 * old - 1, rh = calloc(rmask + 1, sizeof *rh);
+            for (uint32_t i = 0; i < old; i++) { uint32_t k = ((typeof(rh))was)[i].key; if (!k) continue;
+                uint32_t j = (k * 2654435761u) & rmask; while (rh[j].key) j = (j + 1) & rmask; rh[j] = ((typeof(rh))was)[i]; }
+            free(was); return rec_of(model, make);
+        }
+        if (nrecs == recs_room) recs_room = recs_room ? 2 * recs_room : 1024, recs = realloc(recs, recs_room * sizeof *recs);
+        memset(&recs[nrecs], 0, sizeof *recs), recs[nrecs].model = model;
+        rh[h].key = model; return rh[h].val = ++nrecs;
+    }
+}
+static void forget(uint32_t model) { uint32_t r = rec_of(model, 0); if (r) recs[r - 1].ok = 0; }
+static uint64_t pose_sum(uint32_t pose, uint32_t bones, int composite) {   // a checksum of a world pose's lists
+    uint64_t h[4] = { 0x9E3779B97F4A7C15u, 0xC2B2AE3D27D4EB4Fu, 0x165667B19E3779F9u, 0x27D4EB2F165667C5u };
+    for (int c = 0; c < 1 + !!composite; c++) {
+        uint32_t list = MEM32(pose + (c ? POSE_COMPOSITE : POSE_4X4)); if (!list) continue;
+        const uint8_t *p = hle_ptr(list); size_t n = (size_t)bones * BONE / 32;
+        for (size_t i = 0; i < n; i++, p += 32) for (int j = 0; j < 4; j++) {
+            uint64_t w; memcpy(&w, p + 8 * j, 8); h[j] = (h[j] ^ w) * 0x9FB21C651E98DF25u; h[j] ^= h[j] >> 29;
+        }
+    }
+    uint64_t x = h[0]; for (int j = 1; j < 4; j++) x = (x ^ h[j]) * 0xC2B2AE3D27D4EB4Fu, x ^= x >> 31;
+    return x;
+}
+static int has_composite(uint32_t result) { return MEM32(result + POSE_COMPOSITE) != 0; }
+static int same(const rec_t *r, uint32_t model, uint32_t bones, uint32_t result, uint32_t error) {     // the inputs of its last sample
+    if (!r->ok || r->gen != port_granny_changes || r->model != model || r->bones != bones || r->result != result || r->error != error) return 0;
+    if (memcmp(hle_ptr(model), r->m, MODEL_BYTES)) return 0;
+    uint32_t s = model + MODEL_BINDINGS, k = 0;
+    for (uint32_t b = MEM32(s + BINDING_NEXT); b != s; b = MEM32(b + BINDING_NEXT), k++)
+        if (k >= r->n || MEM32(b) != r->ctl[k] || memcmp(hle_ptr(b), r->b[k], BIND_BYTES) || memcmp(hle_ptr(r->ctl[k]), r->in[k], CONTROL_BYTES)) return 0;
+    return k == r->n && pose_sum(result, bones, has_composite(result)) == r->pose;
+}
+static void keep(const rec_t *r) { for (uint32_t k = 0; k < r->n; k++) memcpy(hle_ptr(r->ctl[k]), r->out[k], CONTROL_BYTES); }
+static void inputs(rec_t *r, uint32_t model, uint32_t bones, uint32_t result, uint32_t error) {   // right before a sample: what it will read
+    r->ok = 0, r->gen = port_granny_changes, r->bones = bones, r->result = result, r->error = error;
+    memcpy(r->m, hle_ptr(model), MODEL_BYTES);
+    uint32_t s = model + MODEL_BINDINGS, k = 0;
+    for (uint32_t b = MEM32(s + BINDING_NEXT); b != s && k <= RC; b = MEM32(b + BINDING_NEXT), k++) if (k < RC)
+        r->ctl[k] = MEM32(b), memcpy(r->b[k], hle_ptr(b), BIND_BYTES), memcpy(r->in[k], hle_ptr(MEM32(b)), CONTROL_BYTES);
+    r->n = k;                                  // more than RC: never kept
+}
+static void outputs(rec_t *r) { if (r->n <= RC) for (uint32_t k = 0; k < r->n; k++) memcpy(r->out[k], hle_ptr(r->ctl[k]), CONTROL_BYTES); }
+static int foreseen(const rec_t *r, uint32_t model, uint32_t bones, uint32_t result, uint32_t error, uint32_t t) {   // likely to keep it
+    if (!r->ok || r->gen != port_granny_changes || r->bones != bones || r->result != result || r->error != error) return 0;
+    uint32_t s = model + MODEL_BINDINGS, k = 0;
+    for (uint32_t b = MEM32(s + BINDING_NEXT); b != s; b = MEM32(b + BINDING_NEXT), k++)
+        if (k >= r->n || MEM32(b) != r->ctl[k] || memcmp(hle_ptr(r->ctl[k]), r->in[k], CONTROL_BYTES) || memcmp(r->in[k] + CONTROL_CLOCK, &t, 4)) return 0;
+    return k == r->n;
+}
 
 // ---- whether to sample ahead now (SKELETONS on): only while the game falls behind its frame limit
 static int behind;                             // sampling ahead
@@ -173,7 +261,7 @@ static int wanted(void) {
 static void finish(void) {                     // the previous batch: its models whose turn never came
     for (uint32_t i = 0; i < nent; i++) if (ent[i].state == WAITING)
         if (st.unused++ < 10) port_log("skeletons: model %08X was sampled ahead, but the walk did not sample it (frame %u)", ent[i].model, port_frames);
-    nent = nctl = 0; live = 0;
+    nent = nctl = ntodo = 0; live = 0;
 }
 
 static void save(uint8_t *to, const early_t *x) {
@@ -186,15 +274,19 @@ static int as_saved(const uint8_t *from, const early_t *x) {   // the model's ri
     return k == x->n;
 }
 
-static void ahead(void *u, size_t i) {         // a job: one model's clock, then its bones, into our pose
-    early_t *x = &ent[i]; (void)u;
+static void ahead(void *u, size_t j) {         // a job: one model's clock, then its bones, into our pose
+    uint32_t i = todo[j]; early_t *x = &ent[i]; (void)u;
     static int fill = -1; if (fill < 0) fill = getenv("SKELETONS_FILL") && mode == 2;
     save(before, x);
     port_worker_call(SET_CLOCK, 2, (uint32_t[]){ x->model, walk_t });
+    rec_t *r = x->rec ? &recs[x->rec - 1] : NULL;          // only in mode 1
+    if (r && same(r, x->model, x->bones, x->result, x->error)) { keep(r), x->kept = 1; save(after, x); return; }   // its result pose already holds the bones
+    if (r) inputs(r, x->model, x->bones, x->result, x->error);
     if (fill) memset(hle_ptr(MEM32(pose[i].at + POSE_4X4)), 0xA5, x->bones * BONE), memset(hle_ptr(MEM32(pose[i].at + POSE_COMPOSITE)), 0xA5, x->bones * BONE);
     // no copy of the game's pose first: Granny writes every bone and reads none (with SKELETONS_FILL, 4 million samples, none differed)
     port_worker_call(SAMPLE, 6, (uint32_t[]){ x->model, x->bones, 0, port_skeletons_scratch(), pose[i].at, x->error });
     save(after, x);
+    if (r) outputs(r), r->pose = pose_sum(pose[i].at, x->bones, has_composite(x->result));   // as copied at its turn; good from then
     if (mode == 2) {                                       // put the controls back: the game samples at the old place
         for (uint32_t k = 0; k < x->n; k++) {
             uint8_t *c = hle_ptr(ctl[x->first + k]); const uint8_t *b = before + (size_t)(x->first + k) * CONTROL_BYTES;
@@ -228,7 +320,7 @@ static int turn(uint32_t model, uint32_t t) {   // at the walk setting a model's
 static void audit(uint64_t which);
 static void early(uint32_t i0, uint32_t t) {   // sample ahead the models the walk will sample after item i0, by Update's own rules
     uint64_t t0 = now(); finish();
-    uint32_t b = MEM32(WALK), n = (MEM32(WALK_END) - b) / 4, speed = MEM32(MEM32(b + 4 * i0) + T_SPEED);
+    uint32_t b = MEM32(WALK), n = (MEM32(WALK_END) - b) / 4, speed = MEM32(MEM32(b + 4 * i0) + T_SPEED); ntodo = 0;
     walk_b = b, walk_e = MEM32(WALK_END), walk_t = t, walk_frame = port_frames, live = 1;
     float tf, sp; memcpy(&tf, &t, 4), memcpy(&sp, &speed, 4);
     if (isnan(sp)) return;
@@ -240,7 +332,7 @@ static void early(uint32_t i0, uint32_t t) {   // sample ahead the models the wa
         if (!it || MEM32(it) != SKELETAL || !(MEM8(it + T_FLAGS) & 4)) continue;         // the walk updates only what needs it
         uint32_t a0 = MEM32(it + T_ANIMS), a1 = MEM32(it + T_ANIMS_END); float until; memcpy(&until, hle_ptr(it + T_UNTIL), 4);
         if (!a0 || a1 - a0 < 8 || (!MEM32(it + T_ALWAYS) && !(until > tf))) continue;    // Update samples only these
-        if (MEM32(it + T_SPEED) != speed) { st.speed++, nent = nctl = 0; memset(hash, 0, (hmask + 1) * sizeof *hash); return; }    // this frame runs the old way
+        if (MEM32(it + T_SPEED) != speed) { st.speed++, nent = nctl = ntodo = 0; memset(hash, 0, (hmask + 1) * sizeof *hash); return; }    // this frame runs the old way
         uint32_t model = MEM32(it + T_MODEL), bones = MEM32(it + T_BONES), result = MEM32(it + T_RESULT);
         if (!model || !bones || bones > 4096 || !result || hget(model ^ 1)) { st.shared++; continue; }
         uint32_t s = model + MODEL_BINDINGS, k = 0, ok = 1;
@@ -252,28 +344,35 @@ static void early(uint32_t i0, uint32_t t) {   // sample ahead the models the wa
             while (nctl + k > ctl_room) ctl_room = ctl_room ? 2 * ctl_room : 1024;
             ctl = realloc(ctl, ctl_room * 4), after = realloc(after, (size_t)ctl_room * CONTROL_BYTES), before = realloc(before, (size_t)ctl_room * CONTROL_BYTES);
         }
-        early_t *x = &ent[nent]; *x = (early_t){ it, model, bones, result, MEM32(it + T_ERROR), i, nctl, k, WAITING, 0 };
+        early_t *x = &ent[nent]; *x = (early_t){ it, model, bones, result, MEM32(it + T_ERROR), i, nctl, k, WAITING, 0, 0, 0 };
+        if (mode == 1 && reuse && still && (x->rec = rec_of(model, 1)) && foreseen(&recs[x->rec - 1], model, bones, result, x->error, t)) x->state = FORESEEN;
+        else {
+            if (ntodo == todo_room) todo_room = todo_room ? 2 * todo_room : 256, todo = realloc(todo, todo_room * 4);
+            todo[ntodo++] = nent;
+        }
         for (uint32_t c = MEM32(s + BINDING_NEXT); c != s; c = MEM32(c + BINDING_NEXT)) ctl[nctl++] = MEM32(c), *hput(MEM32(c)) = nent + 1;
         *hput(model ^ 1) = ++nent;
         if (bones > most) most = bones;
     }
-    if (!nent) return;
+    st.foreseen += nent - ntodo;
+    if (!ntodo) return;
     if (npose < nent) pose = realloc(pose, nent * sizeof *pose), memset(pose + npose, 0, (nent - npose) * sizeof *pose), npose = nent;
-    for (uint32_t i = 0; i < nent; i++) grow_pose(&pose[i], ent[i].bones);
+    for (uint32_t j = 0; j < ntodo; j++) grow_pose(&pose[todo[j]], ent[todo[j]].bones);
     static int per = -1; if (per < 0) { const char *e = getenv("SKELETONS_PER_THREAD"); per = e && atoi(e) > 0 ? atoi(e) : 150; }
-    int k = port_worker_threads(nent), want = (int)((nent + (uint32_t)per - 1) / (uint32_t)per);
+    int k = port_worker_threads(ntodo), want = (int)((ntodo + (uint32_t)per - 1) / (uint32_t)per);
     if (want < k) k = want;
     static long audit_at = -1; if (audit_at < 0) audit_at = getenv("SKELETONS_AUDIT") ? atol(getenv("SKELETONS_AUDIT")) : 0;
     static uint64_t tries; int audited = audit_at && ++tries == (uint64_t)audit_at;
-    if (mode == 1 && k < 2 && !audited) { st.small++, nent = nctl = 0; memset(hash, 0, (hmask + 1) * sizeof *hash); return; }   // one thread: no gain
+    if (mode == 1 && k < 2 && !audited) { st.small++, nent = nctl = ntodo = 0; memset(hash, 0, (hmask + 1) * sizeof *hash); return; }   // one thread: no gain
     grow_scratch(port_worker_slot_count(), most);         // every slot a batch may borrow
     uint32_t running = MEM32(TIMER_NOW);       // Granny's running timer: threads leave it pointing at one of theirs
-    if (audited) audit(tries); else port_parallel_on(nent, k, ahead, NULL);
+    if (audited) audit(tries); else port_parallel_on(ntodo, k, ahead, NULL);
     MEM32(TIMER_NOW) = running;
-    uint64_t took = now() - t0; st.batches++, st.early += nent, st.ns += took, acc_ns += took;
+    uint64_t took = now() - t0; st.batches++, st.early += ntodo, st.ns += took, acc_ns += took;
 }
 static void set_clock(void) {                  // (model, clock): the walk's Update sets a model's clock right before sampling it
     uint32_t model = A32(0), t = A32(1); int i0 = mode == 1 || mode == 2 ? turn(model, t) : -1;
+    if (port_frames != clock_frame) still = t == clock_now, clock_now = t, clock_frame = port_frames;    // the first clock set each frame
     if (mode == 1 && current && !as_saved(after, current)) {          // changed since its sample ahead: the game does it all, as before
         if (st.changed++ < 10) port_log("skeletons: model %08X changed between its sample ahead and its turn; its clocks put back, and sampled in the old order (frame %u)", current->model, port_frames);
         undo(current), current->state = CHANGED, current = NULL;
@@ -295,6 +394,7 @@ enum { NWATCHED = sizeof WATCHED / sizeof *WATCHED };
 static uint64_t w_calls[NWATCHED], w_early[NWATCHED];
 static void watch(int i) {                     // the first argument: a control, or for FreeModelInstance a model
     uint32_t a = A32(0); early_t *x = waiting(WATCHED[i].model ? a ^ 1 : a); w_calls[i]++;
+    if (WATCHED[i].model) forget(a);
     if (x && w_early[i]++ < 5) port_log("skeletons: %s on %s %08X of model %08X, which was sampled ahead and waits for its turn (frame %u)",
         WATCHED[i].name, WATCHED[i].model ? "the model" : "control", a, x->model, port_frames);
     recomp_lookup(WATCHED[i].to)();
@@ -302,8 +402,9 @@ static void watch(int i) {                     // the first argument: a control,
 #define W(i) static void w##i(void) { watch(i); }
 W(0) W(1) W(2) W(3) W(4) W(5) W(6) W(7) W(8) W(9) W(10) W(11) W(12) W(13) W(14)
 #define S(i) { "Granny::watch" #i, w##i },
+static void free_model(void) { forget(A32(0)); recomp_lookup(FREE_MODEL)(); }
 const win32hle_shim port_skeleton_shims[] = { { "Granny::SetModelClock", set_clock },
-    S(0) S(1) S(2) S(3) S(4) S(5) S(6) S(7) S(8) S(9) S(10) S(11) S(12) S(13) S(14) { 0, 0 } };
+    S(0) S(1) S(2) S(3) S(4) S(5) S(6) S(7) S(8) S(9) S(10) S(11) S(12) S(13) S(14) { "Granny::FreeModelInstance", free_model }, { 0, 0 } };
 static void install_watch(void) {
     for (int i = 0; i < NWATCHED; i++)
         if (MEM32(WATCHED[i].iat) != WATCHED[i].to) port_log("skeletons: the game's import of %s is not where we know it; not watched", WATCHED[i].name);
@@ -344,11 +445,11 @@ static void audit(uint64_t which) {
         }
         a = hi;
     }
-    port_parallel_on(nent, 1, ahead, NULL);                // on this thread alone
+    port_parallel_on(ntodo, 1, ahead, NULL);               // on this thread alone
     nknown = 0;                                            // what the batch may write
     for (int i = 0; i < port_worker_slot_count(); i++) { uint32_t lo, hi, tib; port_worker_slot_info(i, &lo, &hi, &tib); know(lo, hi, "a slot's stack", 1), know(tib, tib + 0x1000, "a slot's thread block", 1); }
     know(0x500838B0, 0x500838E0 + 512 * 0x2C, "Granny's timers", 1), know(TIMER_NOW, TIMER_NOW + 4, "Granny's running timer", 1);
-    for (uint32_t i = 0; i < nent; i++) {
+    for (uint32_t j = 0; j < ntodo; j++) { uint32_t i = todo[j];
         know_block(pose[i].at, "our poses", 1), know_block(MEM32(pose[i].at + POSE_4X4), "our poses", 1), know_block(MEM32(pose[i].at + POSE_COMPOSITE), "our poses", 1);
         know_block(ent[i].model, "a model instance", 0);
         uint32_t r = ent[i].model + MODEL_BINDINGS, k = 0;
@@ -389,22 +490,41 @@ static void audit(uint64_t which) {
 }
 
 // ---- at each sample the game makes (animtables.c's hook): (model, bones, offset, scratch, result, allowed error)
-int port_skeletons_sample(const uint32_t a[6]) {          // 1: done here, from the sample made ahead
+static uint32_t pending, checking;              // the record (+ 1) of the sample the game is making; in check mode, one that would be kept
+static uint8_t *chk_pose; static size_t chk_room;   // what keeping it would have left in its result pose
+int port_skeletons_sample(const uint32_t a[6]) {          // 1: done here, from the sample made ahead or kept from the last
     if (mode != 1 && mode != 2) return 0;
-    early_t *x = find(a[0]); st.samples++; per_frame();
-    if (!x || x != current || x->state != WAITING) {
-        st.old++;
-        if (mode == 1 && !behind) acc_samples++, sample_t0 = now();       // the old order: what a sample costs on the game's thread
-        return 0;
+    early_t *x = find(a[0]); st.samples++; per_frame(); pending = checking = 0;
+    if (x && x == current && x->state == WAITING) {
+        current = NULL;
+        if (mode == 2) x->state = CHECKED;                 // compared after the game's own sample
+        else if (a[1] != x->bones || a[2] || a[4] != x->result || a[5] != x->error || !as_saved(after, x)) {
+            if (st.late++ < 10) port_log("skeletons: model %08X changed between its clock and its sample; sampled again (frame %u)", x->model, port_frames);
+            x->state = CHANGED;
+            if (x->rec) recs[x->rec - 1].ok = 0;
+        } else {
+            if (!x->kept) copy_pose(x->result, pose[x - ent].at, x->bones), acc_samples++; else st.kept_ahead++;
+            if (x->rec && !x->kept) recs[x->rec - 1].ok = recs[x->rec - 1].n <= RC;
+            x->state = USED; st.used++;
+            return 1;
+        }
     }
-    current = NULL;
-    if (mode == 2) { x->state = CHECKED; return 0; }       // compared after the game's own sample
-    if (a[1] != x->bones || a[2] || a[4] != x->result || a[5] != x->error || !as_saved(after, x)) {
-        if (st.late++ < 10) port_log("skeletons: model %08X changed between its clock and its sample; sampled again (frame %u)", x->model, port_frames);
-        x->state = CHANGED; return 0;
+    uint32_t ri = reuse && still && !a[2] && a[1] && a[4] ? rec_of(a[0], 1) : 0;
+    if (ri) {
+        rec_t *r = &recs[ri - 1]; uint64_t t0 = now(); int same_now = same(r, a[0], a[1], a[4], a[5]);
+        if (x && x->state == FORESEEN && !same_now) st.foreseen_missed++;
+        if (same_now && mode == 1) { keep(r); st.kept++, st.keep_ns += now() - t0; return 1; }
+        if (same_now) {                                    // check mode: keep a copy of what keeping it would leave
+            size_t n = (size_t)a[1] * BONE; if (2 * n > chk_room) chk_room = 2 * n, chk_pose = realloc(chk_pose, chk_room);
+            memcpy(chk_pose, hle_ptr(MEM32(a[4] + POSE_4X4)), n); if (has_composite(a[4])) memcpy(chk_pose + n, hle_ptr(MEM32(a[4] + POSE_COMPOSITE)), n);
+            checking = ri;
+        }
+        if (!checking) inputs(r, a[0], a[1], a[4], a[5]);
+        pending = ri; st.keep_ns += now() - t0;
     }
-    copy_pose(x->result, pose[x - ent].at, x->bones); x->state = USED; st.used++, acc_samples++;
-    return 1;
+    if (!x || x->state != CHECKED) st.old++;
+    if (mode == 1 && !behind) acc_samples++, sample_t0 = now();       // the old order: what a sample costs on the game's thread
+    return 0;
 }
 
 // ---- SKELETONS=resample (step 3's check)
@@ -437,6 +557,19 @@ static void resample(const uint32_t a[6]) {
 void port_skeletons_sampled(const uint32_t a[6]) {         // after the game's own sample
     if (mode == 3 && a[0] && a[1] && a[4]) { resample(a); return; }
     if (sample_t0) old_ns += ((double)(now() - sample_t0) - old_ns) / 256, sample_t0 = 0;
+    if (pending && recs[pending - 1].model == a[0]) {
+        rec_t *r = &recs[pending - 1]; uint64_t t0 = now();
+        if (checking == pending) {                               // what the game's sample left, against what keeping the last would have left
+            size_t n = (size_t)a[1] * BONE; int bad = memcmp(chk_pose, hle_ptr(MEM32(a[4] + POSE_4X4)), n) || (has_composite(a[4]) && memcmp(chk_pose + n, hle_ptr(MEM32(a[4] + POSE_COMPOSITE)), n));
+            int ctl_bad = 0; for (uint32_t k = 0; k < r->n; k++) ctl_bad |= memcmp(hle_ptr(r->ctl[k]), r->out[k], CONTROL_BYTES) != 0;
+            st.k_checked++;
+            if ((bad || ctl_bad) && st.k_differ++ < 10) port_log("skeletons check: model %08X (%u bones), frame %u: keeping its last sample would differ in its%s%s",
+                a[0], a[1], port_frames, bad ? " bones" : "", ctl_bad ? " controls" : "");
+        }
+        outputs(r), r->pose = pose_sum(a[4], a[1], has_composite(a[4])), r->ok = r->n <= RC;
+        st.keep_ns += now() - t0;
+    }
+    pending = checking = 0;
     if (mode != 2) return;
     early_t *x = find(a[0]);
     if (!x || x->state != CHECKED) return;
@@ -466,4 +599,7 @@ void port_skeletons_report(const char *when) {
         port_log("skeletons controls %s: %llu calls on a model waiting for its turn, of %llu (waiting/all:%s)", when, early, calls, b);
     }
     if (mode == 2) port_log("skeletons check %s: %llu compared: %llu bones differ, %llu controls differ, %llu controls not put back", when, st.checked, st.differ, st.clocks, st.restore);
+    if (reuse && mode == 1 && st.frames) port_log("skeletons kept %s: %llu of %llu samples kept from the last (%llu at their turn, %llu in a batch), %llu left out of batches as likely kept (%llu then not), %u models remembered; tests %.3f ms a frame",
+        when, st.kept + st.kept_ahead, st.samples, st.kept, st.kept_ahead, st.foreseen, st.foreseen_missed, nrecs, st.keep_ns / 1e6 / st.frames);
+    if (reuse && mode == 2) port_log("skeletons check %s: %llu samples that would be kept compared with the game's: %llu differ", when, st.k_checked, st.k_differ);
 }

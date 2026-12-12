@@ -28,6 +28,7 @@ enum {                                         // granny2.dll's own, and where t
 static const char VERSION[] = "Caesar IV animation tables 3";
 
 static int mode = -1;                          // 0 off, 1 on, 2 check
+uint32_t port_granny_changes;                  // counts what can change a sample without touching its model (skeletons.c keeps samples)
 static uint64_t add_ns, end_ns; static uint32_t adds, ends, samples, kept, given, differed;
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
@@ -45,7 +46,7 @@ static void file_info(void) {
     }
 }
 static void free_file(void) {
-    uint32_t file = A32(0), j = 0; for (uint32_t i = 0; i < nobjects; i++) if (objects[i].file != file) objects[j++] = objects[i]; nobjects = j;
+    uint32_t file = A32(0), j = 0; port_granny_changes++; for (uint32_t i = 0; i < nobjects; i++) if (objects[i].file != file) objects[j++] = objects[i]; nobjects = j;
     recomp_lookup(FREE_FILE)();
 }
 
@@ -115,6 +116,7 @@ static void write_answer(const uint8_t *key, const uint32_t *v, uint32_t n) {
 // ---- the hooks: the game's imports of Granny point here
 static void add_binding(void) {                // builder, model, mesh binding, scale (stdcall)
     uint64_t t = now(); uint32_t builder = A32(0), model = A32(1), binding = A32(2), scale = A32(3), animation = MEM32(builder + BUILDER_ANIMATION);
+    port_granny_changes++;                     // the animation's table may change, and with it how its other models sample
     if (!mode) { recomp_lookup(ADD_BINDING)(); add_ns += now() - t; adds++; return; }
     uint32_t n = errors(animation), *before = malloc(4 * n + 4), *after = malloc(4 * n + 4); uint8_t key[16];
     table(animation, before, 1); int known = key_of(key, builder, model, binding, scale, before, n);
@@ -149,8 +151,10 @@ const win32hle_shim port_animtables[] = { { "Granny::AddMeshBinding", add_bindin
 void port_animtables_init(void) {               // after the game is loaded
     const char *e = getenv("ANIMTABLES"); mode = !e ? 1 : !strcmp(e, "check") ? 2 : atoi(e) ? 1 : 0;
     if (MEM32(IMPORT_ADD) != ADD_BINDING || MEM32(IMPORT_END) != END || MEM32(IMPORT_SAMPLE) != SAMPLE || MEM32(IMPORT_FILE_INFO) != FILE_INFO || MEM32(IMPORT_FREE) != FREE_FILE) { port_log("animation tables: not the granny2.dll we know"); mode = 0; return; }
-    if (mode) open_file(), MEM32(IMPORT_FILE_INFO) = hle_resolve("Granny::GetFileInfo"), MEM32(IMPORT_FREE) = hle_resolve("Granny::FreeFile");
-    if (mode || port_trace("counts")) MEM32(IMPORT_ADD) = hle_resolve("Granny::AddMeshBinding");
+    int keeps = port_skeletons_mode() == 1 || port_skeletons_mode() == 2;   // skeletons.c keeps samples: it must know when tables or files change
+    if (mode) open_file(), MEM32(IMPORT_FILE_INFO) = hle_resolve("Granny::GetFileInfo");
+    if (mode || keeps) MEM32(IMPORT_FREE) = hle_resolve("Granny::FreeFile");
+    if (mode || keeps || port_trace("counts")) MEM32(IMPORT_ADD) = hle_resolve("Granny::AddMeshBinding");
     if (port_trace("counts")) MEM32(IMPORT_END) = hle_resolve("Granny::End");
     if (port_trace("counts") || port_skeletons_mode()) MEM32(IMPORT_SAMPLE) = hle_resolve("Granny::Sample");    // skeletons.c looks at every sample
 }

@@ -56,10 +56,10 @@ Each stage is measured the same way before and after: processor time, energy and
 ## Not planned
 
 - **Bone positions on the graphics chip.** See above. Weighed again on 12 December 2026, after plan A, with Roma et Nero on all cores:
-  - **What is left to gain.** Sampling now holds the game's thread for 8.8 ms of a 64 ms paused frame (14%) and of a 118 ms frame at normal speed (7%). Even with free sampling on the graphics chip, Roma et Nero would go from 15.6 to at most 18 frames a second paused, and from 8.5 to at most 9.2 at normal speed. In Caralis sampling is about 1.2 ms a frame, so at most about 7% of one core.
+  - **What is left to gain.** Sampling now holds the game's thread for 8.8 ms of a 64 ms paused frame (14%) and of a 118 ms frame at Slow speed (7%). Even with free sampling on the graphics chip, Roma et Nero would go from 15.6 to at most 18 frames a second paused, and from 8.5 to at most 9.2 at Slow speed (at real Normal speed, about 4.4 frames a second, even less). In Caralis sampling is about 1.2 ms a frame, so at most about 7% of one core.
   - **Room on the chip.** It is 8 to 13% busy in Roma et Nero, so there is room.
   - **Cost.** Granny's sampling would have to be written again in Metal from the translated code: its curve formats, blending of several animations, loops and quaternions. That is weeks of work. The game reads the poses back in the same frame, so the game's thread would wait for the chip every frame. Results would no longer match bit for bit, so check mode could only compare within a tolerance.
-  - **Better uses of the time.** Not sampling again models whose animation clocks haven't moved, if they stand still while the game is paused, would give the same paused gain in days, checked bit for bit. At normal and fast speed the simulation is the larger part, which only plan B (simulation and drawing side by side) shortens.
+  - **Better uses of the time.** Not sampling again models whose animation clocks haven't moved, if they stand still while the game is paused, would give the same paused gain in days, checked bit for bit. At Slow, Normal and Fast speed the simulation is the larger part, which only plan B (simulation and drawing side by side) shortens.
 - **A 64-bit version of the game's code.** The port already runs as 64-bit arm64 code. Guest memory costs one instruction per access, and 32-bit pointers keep data small. The real costs are imitating the old processor, which stages 4 and 5 address.
 
 ## Stage 1: done, 12 December 2026
@@ -119,14 +119,14 @@ Roma et Nero, 1280x800 window, frame limit 60, measured with `tools/measure.py`:
 | Roma et Nero | Frames a second | Per frame | Processor |
 |---|---|---|---|
 | Paused (drawing only) | 14 | about 70 ms | 108% |
-| Normal speed | 8 | about 125 ms | 109% |
-| Fast (the speed it was saved at) | 5 | about 200 ms | 106% |
+| Slow speed (called normal until 12 December) | 8 | about 125 ms | 109% |
+| Normal speed, the speed it was saved at (called fast until 12 December) | 5 | about 200 ms | 106% |
 
 One core does almost everything, and people visibly jump instead of walking. About 6,000 draws and 1,750 skeletons a frame, against about 2,080 and 200 in Caralis. Loading takes 35 to 42 s.
 
 Where the time goes:
 
-- **At fast speed:** the simulation is 69% of the game's thread (people, buildings, route-finding: "Pathing/Distributed/RepathInterval", hash tables), drawing 24%, presenting 6%. The simulation's time is spread over many functions, none above 3%; the hottest walk linked lists in the game's own hash tables.
+- **At Normal speed:** the simulation is 69% of the game's thread (people, buildings, route-finding: "Pathing/Distributed/RepathInterval", hash tables), drawing 24%, presenting 6%. The simulation's time is spread over many functions, none above 3%; the hottest walk linked lists in the game's own hash tables.
 - **Paused, drawing only:** skeletons 35% (Granny's sampling 23%), the walk of the scene 30%, updating bounds 11%, Microsoft's effect library (D3DX) 11%, our Direct3D layer and mtld3d about 4%. Skeletons are worked out every frame even while the game is paused.
 
 Tried and not adopted: link-time optimisation of the translated game (ThinLTO, built in `work/lift/lto`, run with `BIN=work/port/caesar4-lto`). Roma et Nero stayed at 14, 8 and 5 frames a second, and Caralis without a frame limit went from 62 to 63–67. Calls between translated functions are not the cost; the work is the game's own.
@@ -136,8 +136,10 @@ What this means for the stages:
 - Making the translated code faster in general won't make a big city smooth. Only spreading the work over cores, or replacing parts with our own code, can.
 - Skeletons on all cores (stage 3, after stage 2) would take about a third off drawing in every city.
 - Our own walk of the scene (stage 4) would take on the next 40%.
-- Simulation and drawing side by side on two cores (stage 7) is the only stage that shortens the simulation's part of a frame; at fast speed in Roma et Nero that is the larger part.
+- Simulation and drawing side by side on two cores (stage 7) is the only stage that shortens the simulation's part of a frame; at Normal speed in Roma et Nero that is the larger part.
 - The mtld3d production build can save at most a few percent, because our Direct3D layer and mtld3d are about 4% here.
+
+A staged plan towards 60 frames a second in Roma et Nero at Normal speed, proposed and not agreed: [plan-60fps-big-city.md](plan-60fps-big-city.md). Its main finding is that the simulation thinks a fixed amount per frame, so no faster drawing takes Normal speed past about 9 frames a second.
 
 ## Open questions
 

@@ -1,0 +1,230 @@
+# Plan: Roma et Nero at normal speed, towards 60 frames a second
+
+Proposed 12 December 2026, written by a Fable session at your request. Nothing here is agreed; each stage needs your go-ahead. Its runs overlapped with other test games, so its measured numbers may be off by up to about 20%.
+
+Sources of numbers: **(M)** measured by me today, **(D)** from the project docs, **(C)** read from the translated code or the game's data, **(E)** estimated.
+
+## Verdict
+
+**60 frames a second at normal speed in Roma et Nero is not reachable in one or two stages.** It needs every stage below, including the two riskiest ones. That is two to three months of work. At the end it would cost about twice today's processor power (E).
+
+**What is reachable with moderate risk:** about 20 to 25 frames a second at normal speed, at about today's power (6 to 8 W), and about 45 when paused. That is five to six weeks (stages 1 to 5).
+
+**Three findings change the picture:**
+
+1. **The "normal speed" in the docs is the game's Slow speed.** The click at (1124, 777) hits the Slow button. Normal is at (1156, 777), Fast at (1188, 777). Checked with the game's own tooltips in screenshots (M). At real Normal speed the city runs at about **4.4 frames a second** (4.2 to 4.8), not 8.5 (M). The save was stored at Normal, so the docs' "fast, 5 frames" row is really Normal.
+2. **The simulation does a fixed amount of thinking per frame, not per second.** So its cost per frame does not fall when frames get faster. At Normal speed it is about 110 ms a frame plus 0.2 ms for every ms of game time (M). At 60 frames a second it would still be about 115 ms a frame.
+3. **The original game has the same limit on any machine.** It is built so. A processor as fast as our translated code gives the original at most about 6 frames a second in this city at Normal speed, with drawing for free (E, from point 2).
+
+## 1. How the simulation's cost depends on frames
+
+### What the code says (C)
+
+- The frame loop is `sub_005C2F20` → `sub_005C2E00` → `sub_005C2470`. Each turn runs the update lists once and then draws once. There is no fixed-tick loop and no catch-up loop at this level. (The engine has a gate that could skip drawing, at +0x218. It is always open.)
+- Game time is real frame time times the speed, capped at **1 second of game time per frame** (`sub_005CE300`). The settings file has Slow 25, Normal 100, Fast 300.
+- The simulation entry is `sub_008A9800` → `sub_008A91D0`. All of its cost is in one place: the **pulser** (`sub_00563D60`, class `TMill::Common::TPulser`). In every profile, 99% of the simulation's samples are inside it (M).
+- The pulser is a wheel of buckets. **Each frame it runs one bucket.** Every unit in the bucket "thinks" (`sub_007AA150`), then says in how many **frames** it wants to think again (`sub_00563C30` puts it back).
+- Those waits are constants in `Data/NewConstants.txt`, counted in frames:
+
+  | Constant | Frames |
+  |---|---|
+  | `AIPulse/FigureMaxPulseLength` | 10 |
+  | `AIPulse/BuildingMaxPulseLength` | 25 |
+  | `AIPulse/OffScreenMovingPulseLength` | 5 |
+  | `AIPulse/RubbleMaxPulseLength` | 50 |
+  | `AIPulse/MaxPulseLength` (size of the wheel) | 100 |
+
+- So a person thinks every 10 frames, whatever the frame rate. At 4.4 frames a second that is every 2.3 seconds. At 60 it would be 6 times a second.
+- Inside a think there are catch-up loops over missed game time (for example in `sub_007AC0E0`). That is the part that grows with game time.
+- People off screen think twice as often as people on screen (5 frames against 10). People on screen are moved by the drawing side each frame.
+
+### What I measured (M)
+
+Main-thread processor time per frame, from the port's own frame log (`TRACE=frames`), minus the paused frame. `sample` gave the shares. Other test games ran at the same time and may have disturbed these runs by up to about 20%. The city also "warms up" after loading: the same setting cost more a few minutes later.
+
+| Speed | Frame interval | Simulation per frame | Run |
+|---|---|---|---|
+| Slow | 129 ms (no limit) | 62 ms | 4 |
+| Slow | 162 ms (no limit) | 81 ms | 3 |
+| Slow | 250 ms (limit 4) | 81 ms | 3 |
+| Slow | 400 ms (limit 2.5) | 87 ms | 3 |
+| Slow | 667 ms (limit 1.5) | 93 ms | 3 |
+| **Normal** | 224 ms (no limit) | **157 ms** (70.8% of the thread) | 4 |
+| **Normal** | 239 ms (no limit) | **162 ms** | 5 |
+| **Normal** | 400 ms (limit 2.5) | 195 ms | 5 |
+| **Normal** | 667 ms (limit 1.5) | about 255 ms | 5 |
+| Fast | 363 to 422 ms (no limit) | 296 to 355 ms, still rising | 4 |
+| Slow, after 3 minutes at Normal | 191 ms (no limit) | 115 ms | 5 |
+
+Runs 3 and 5 used `SKELETONS=0`, so that the frame limit could not switch the sampling mode. Run 4 used the default.
+
+### What follows
+
+- At Normal speed the three points fit **simulation per frame ≈ 112 ms + 0.21 × frame interval** (M, fitted).
+- The fixed part is the thinking of one bucket. It was 60 to 115 ms, growing in the minutes after loading.
+- The moving part is the catch-up over game time. It is the only part that shrinks when frames get shorter.
+- **Simulation work per real second at Normal speed today: about 0.7 of a core** (70% of the thread at 4.4 frames) (M). Of that, about 0.5 is the fixed thinking (4.4 buckets a second) and about 0.2 follows game time.
+- **At Fast speed the game already falls behind.** Frames take about 400 ms. Three times that is over the 1-second cap, so game time runs at about 2.5 times, not 3 (C + M).
+- **A frame at Normal speed today:** about 157 ms of simulation plus about 65 ms of drawing, so 4.4 frames a second (M).
+
+**This decides the question.** As the game is built, each extra frame costs another 110 ms of thinking. No amount of faster drawing can pass 1/0.11 = 9 frames a second at Normal speed. The thinking has to follow the clock instead of the frames first (stage 2). After that, the simulation needs 0.5 to 0.7 of a core at today's thinking rate, however many frames are drawn.
+
+## 2. Drawing
+
+### Where a paused frame goes today (M)
+
+62 to 67 ms of main-thread time per frame with the current build (runs 2 and 4). Shares from my `sample` of a paused frame:
+
+| Part | Function | Share | ms |
+|---|---|---|---|
+| Walk of the scene | `sub_0065DEC0` | 34% | 21.5 |
+| Skeleton walk (the game's own per-model update, plus Granny's share on this thread) | `sub_00666A60` | 20% | 12.3 |
+| Bounds and the rest of preparing | `sub_005D0000` and others | 17% | 10.6 |
+| Sending the list to be drawn (the game's code, D3DX effects, our Direct3D layer, mtld3d) | `sub_005BA080` | 21% | 13.3 |
+| Presenting, interface, messages | | 8% | 4.8 |
+
+By library: the game's own code 71%, D3DX 9%, `_tlv_get_addr` 6.4%, Granny 5.5%, our shims 1.7%, mtld3d 1.7%.
+
+`_tlv_get_addr` is the per-thread lookup that plan A added. Plan A measured its cost as "too little to measure". The profile disagrees: 6% of the thread, in every phase. Worth a second look (stage 1).
+
+### What it must become
+
+- **If the simulation shares the thread** (at half the thread): drawing must fit in about 8 ms. That is an eighth of today.
+- **If the simulation has its own core:** drawing must fit in about 15 ms. That is a quarter of today.
+
+### What can be done with each part
+
+| Part | Skip or reuse | Other cores | Our own code |
+|---|---|---|---|
+| Walk of the scene, 21.5 ms | Buildings don't move. Keep their results and walk only what changed | After it is our own code, split by map region | Yes, stage 5. This is the old stage 4 |
+| Skeleton walk, 12.3 ms | Paused: kept samples. Running: update each model every second or third frame when frames are fast; far or tiny models less often | Sampling already is | Partly, stage 3 |
+| Bounds, about 9 ms | Only for things that moved | Later | With stage 5 |
+| Sending the list, 13.3 ms | No | Only our Direct3D layer and mtld3d (about 3%) could move as they are. The rest reads poses that the next frame changes | Yes: our own loop over the same list (stage 4), later real instancing in Metal (stage 7). The screenshot shows hundreds of identical houses |
+| Whole frame | Paused with a still camera: nothing changes. Draw far fewer frames | | Stage 3 |
+
+Zooming in fully cut the paused frame from 80 to 67 ms, 16% (M, run 3, old-order sampling). It did not change the simulation.
+
+## 3. Stages
+
+All figures are for Roma et Nero at real Normal speed, 1280×800. Frames and watts are estimates (E) unless marked. Watts are processor power as `tools/measure.py` reads it. **Graphics power is not in them and was not measured.** One busy performance core is about 5 to 5.5 W (D: 5.7 to 6.0 W at 108% in plan A's tables).
+
+From stage 2 on, "frames" depends on how much of the thread the simulation gets. I give it at half the thread, which is about 60% of today's thinking rate.
+
+| Stage | Normal speed | Paused | Power | Risk | Time |
+|---|---|---|---|---|---|
+| Today (M, D) | 4.4 | 15.6 | 6 to 7 W | | |
+| 1. Measure right, cheap runtime gains | about 4.9 | 17 | 6 to 7 W | Low | 2 to 3 days |
+| 2. Thinking follows the clock; frames first while the map moves | 8 to 9 (5 at today's thinking rate); about 14 while the map moves | 17 | 6 to 7 W | Medium | 4 to 6 days |
+| 3. Less animation work; rest when nothing moves | about 10 | 19; under 2 W with a still camera | 6 to 7 W | Low to medium | 3 to 4 days |
+| 4. Our own sending of the draw list | about 12 | 23 | 6 to 7 W | Medium | 1 to 2 weeks |
+| 5. Our own walk of the scene and bounds | 20 to 25 | about 45 | 6 to 8 W | High | 2 to 3 weeks |
+| 6. Simulation on its own core | about 45 | 45 | 10 to 12 W | Highest | 2 to 3 weeks |
+| 7. Our own Metal renderer, walk split over cores | 60 | 60 | 11 to 14 W at 60; about 7 W at a limit of 30 | High | several weeks |
+
+### Stage 1. Measure right, and cheap gains in the runtime
+
+- **Fix the labels.** The test input's "normal" click is Slow. Redo the docs' tables with the three real speeds. Add counters: units thought per frame, by kind, and ms per bucket.
+- **Route-finding's share** (proposed by another session, 12 December). Measure what part of the thinking is route-finding, in Roma et Nero at Normal speed and in Caralis: searches a frame, iterations a search, and how many frames a person waits for a route. The game already spreads its searches over several ticks while the person waits (`Pathing/Distributed/IterationsPerTick` 100, `UserPathIterationsPerTick` 10,000, `RepathInterval` 1000). A search reads the map and gives one result, so if the share is large, searches could run on other cores while the main thread draws, with their routes handed over at the next simulation step. Clustering houses with their people and workplaces was considered and rejected: everything meets at shared places such as granaries, markets, roads, tile claims and the treasury.
+- **Per-thread lookup.** Try the fallback plan A already named: read the block through the thread register. Up to 6% (M: share in the profile).
+- **Other host costs seen at Normal speed (M):** entering import shims 4.2%, import lookup 2%, `setjmp` and `sigprocmask` 1.8%, lock traffic about 1.5%. Part of this can go.
+- **Check:** `tools/difftest_fast.py`, `tools/ehdiff.sh`, the same pictures when paused. Measure the two builds in turns, as plan A did.
+- **Power:** the same watts at more frames. Per frame about 10% less energy.
+
+### Stage 2. Thinking follows the clock, not the frames
+
+This is the stage that makes every later one count. Without it, frames at Normal speed stop at about 9 a second.
+
+- **Step a: scale the waits.** The port sets the three pulse lengths from the frame rate, so that a person thinks every so many milliseconds, not every 10 frames. The values are the game's own constants. The game keeps them in three plain variables after first use (`0xD25798` figures, `0xD257F4` buildings, `0xD27E88` off screen) (C). The wheel has to be made larger than 100 through the constant it is built from. No game code changes.
+- **Step b: a budget.** Our own version of the pulser's "run one bucket" (`sub_00563D60`, about 60 instructions, hooked through its table at `0x99BF14`). It runs units until the frame's simulation budget is used up and carries on next frame. Frame times become even.
+- **Step c: frames first while the map moves.** During a trackpad slide, pinch or twist the budget drops, as the battery rule already does for the frame limit. Game time keeps following the clock, and the thinking catches up afterwards.
+- **A setting.** "Thinking rate: as the game does at N frames a second." The honest default is today's rate. A lower rate gives more frames.
+- **Check:**
+  - `PULSES=frames` is the game's own way, untouched.
+  - `PULSES=check`: our model of the wheel runs beside the game's own function and must name the same units in the same order, every frame. That proves we read the wheel right before we take over.
+  - Running: every unit thinks once per wait, none after it is removed, none lost. Counted every frame.
+  - The same save run for some game months both ways. Population, money and goods must differ no more than two runs of the same setting do.
+- **Not checkable bit for bit.** Two runs of this game never match (D). How a city develops could shift. The original has the same spread between a slow and a fast PC.
+- **Power:** unchanged. The same core is busy; it draws more frames instead of thinking more often.
+
+- **Proposed for stage 2 by another session (12 December), not yet decided:**
+  - **Default thinking rate as the game at 30 frames a second.** Waits become figures 333 ms, off screen and missiles 167 ms, buildings 833 ms, rubble 1,667 ms. Thirty is within what the original ran at on the PCs of its day (about 20 to 60). In Caralis at 60 frames it would roughly halve the thinking.
+  - **Count waits in real time, not game time**, as the original does at a steady frame rate. Game time would triple the thinking at Fast speed, where big cities already fall behind.
+  - **In big cities the budget decides.** Roma et Nero at 333 ms would need about 3.4 cores. With half a core people think about every 4 s, and with a core of its own (stage 6) about every 1.5 s.
+  - **A setting:** "Thinking rate: as the game at 20 / 30 / 60 frames".
+  - **The city comparison** should also include a small city at the default rate against today's behaviour.
+- **To check before stage 2 starts:**
+  - Whether missiles (`OffScreenMissilePulseLength`) and rubble also need scaling: the plan names only three variables.
+  - Whether "Max" in the constants' names means units may ask for shorter waits.
+  - What happens to tile claims (`Avoidance/TimeSeperationMilliseconds` = 1000, in game milliseconds) when people think less often than once a second, as in Roma et Nero today (every 2.3 s).
+
+### Stage 3. Less animation work, and rest when nothing moves
+
+- Builds on kept samples in `port/skeletons.c` (models whose sample inputs haven't changed keep their bones; see [plan A](plan-a-skeletons-on-all-cores.md)). Counted as given for the paused case.
+- **Running:** when frames are faster than about 20 a second, update each model's animation every second or third frame, in turns. People still move every frame; only the pose is a frame or two old.
+- **Nothing moved:** game paused, camera still, no pointer over a control. Drop the frame limit to about 10. Roma et Nero paused goes from 7.0 W (D) to under 2 W (E).
+- **Check:** `SKELETONS=check` still compares every sample that is made, bit for bit. Paused pictures must be identical. A switch turns it off.
+- **Risk:** animation events (sounds, attached goods) fire a frame or two later.
+
+### Stage 4. Our own sending of the draw list
+
+- The engine hands over a sorted list (D). The game's loop sends it item by item through D3DX effects, with `CommitChanges` and `BeginPass` for each (D). That is 13 ms.
+- Our own loop walks the same list and makes the Direct3D calls directly, without the repeated effect work. It still draws through mtld3d. No Metal code yet.
+- **Check:** a shadow mode. For the same frame, the game's loop and ours each produce a stream of Direct3D state and draws. Compare them call for call, bit for bit. Paused frames give identical pictures.
+- **Risk:** medium. Each kind of item (terrain, water, people, particles, interface) has to be covered. Kinds we don't cover go the old way.
+- **Open question from the docs:** how many effect passes a frame has. Stage 1's counters answer it.
+
+### Stage 5. Our own walk of the scene and bounds
+
+- The old stage 4, unchanged in aim: the same list, compared item for item every frame.
+- The gain here comes from keeping results for things that didn't move, not from more cores. More cores come later and cost watts.
+- **Estimate:** 21.5 + 9 ms down to about 8 ms. This is the least certain number in the plan. If the engine marks everything as changed each frame, the gain is smaller.
+- **Risk:** high. About 160 functions (D).
+
+After stage 5 the game thread draws in about 22 ms. At half the thread for the simulation that is 20 to 25 frames a second at Normal speed, on one busy core plus a little for workers. **This is where I would stop and measure before deciding on more.**
+
+### Stage 6. Simulation on its own core (plan B)
+
+- Needed for anything above about 25 frames at Normal speed. The simulation needs 0.5 to 0.7 of a core; it cannot stay on the drawing thread.
+- **First a trial, 2 to 3 days:** find out what thinking writes and what drawing reads. Protect the guest's memory pages, run one bucket, then one frame's preparing, and compare the page sets. The audit in plan A (`SKELETONS_AUDIT`) did the same for writes. If the overlap is small and can be named, go on. If it is everywhere, stop here.
+- **Then in steps:** the pulser on a second thread with the game thread waiting (no overlap; proves the move itself). Then overlap with the sending of the list. Then with the walk, which by then is our own code and can read a copy.
+- **Known problems (D):** the game's own atomic instructions are translated as plain ones. Drawing needs its own copy of poses and positions.
+- **Check:** no bit-for-bit check exists for this stage. The waiting mode, `HEAPCHECK=1`, long runs, and the city comparison from stage 2.
+- **Power:** a second busy core, about +5 W.
+
+### Stage 7. Our own Metal renderer, and the walk on several cores
+
+- The old stage 5. Real instancing for the hundreds of identical houses. One block of values per frame.
+- Only now is 60 at Normal speed in sight: drawing in 13 to 15 ms on the game thread.
+- **Power at 60:** game thread about 85%, simulation core 70 to 100%, render and worker threads about 50%: 11 to 14 W, plus the graphics chip. The chip is 8 to 13% busy at 8 to 15 frames today (D), so about half busy at 60 in this window, more in a large one.
+- **With the limit at 30:** about 7 W. That is today's power at seven times the frames.
+
+## 4. Game options
+
+- **Game speed is the largest switch.** Slow: 7.7 to 8.5 frames (M, D). Normal: 4.4. Fast: 2.5, and the game falls behind its own clock.
+- **Zoom:** fully zoomed in, drawing costs 16% less (M). The simulation doesn't change. The zoom range is small (1.15 to 2.25 in the constants).
+- **Draw distance:** `Figure Clipping Distance` 600, `Attachment Clipping Distance` 600, `Rear Clipping Plane` 1200, `LOD Index Modifier` 5 in the settings file. Lower values should cut people and draws in the distance. Not measured.
+- **Shadows** (`Display Shadows` 2) add a pass over the scene. Not measured.
+- **Looking at less of the city does not save simulation.** People off screen think twice as often as people on screen (C).
+- **Window size:** the graphics chip is nearly idle, so today it doesn't matter. At 60 frames in a large window it will.
+
+None of these changes the verdict. They move drawing by tens of percent; the plan needs a factor of four to eight.
+
+## Where the real limit lies
+
+- **The simulation.** One thread of translated code, about 110 ms per bucket, walking the game's own hash tables and lists. Its time is spread over many functions (D), so it cannot be rewritten piece by piece, and it cannot be split over cores without knowing the game's rules. At Normal speed it needs most of a core. At Fast speed it needs more than one, which it cannot have.
+- **Power.** A frame costs about 0.45 J to draw today (D). Sixty of them would be 27 W. So more cores alone are the wrong answer for quiet fans. Stages 3 to 5 cut work; only stages 6 and 7 add cores.
+- **Smaller cities are fine.** Caralis already runs at 49 to 60 (D).
+
+## Top risks
+
+1. **Thinking by the clock (stage 2) changes how often people think.** It could change how a city develops. It can only be checked by statistics, not bit for bit. Every later stage depends on it.
+2. **Simulation on its own core (stage 6) may not be possible.** Then Normal speed in this city stays at 20 to 25 frames a second.
+3. **The numbers are soft.** The simulation's cost drifted from 60 to 115 ms a bucket within one run, other test games ran beside mine, and the gain of our own walk (stage 5) is a guess. Graphics power was never measured. Stage 1 exists to firm these up before anything larger is agreed.
+
+## How I measured
+
+- Program: `work/port/caesar4-mt`, with `PORT_USER=work/port/user-test FPS=60 BEHIND=1 NO_DIALOGS=1`, under `nice`. Five runs of Roma et Nero. Nothing was built.
+- Driver and logs were kept in a temporary folder only. The speed buttons were checked again afterwards with the tooltips of all three.
+- Frame times come from clean 60-frame windows of the port's frame log, with no `sample` running. Shares come from `sample`. `sample` slows the game, so its wall-clock figures and the watts read beside it were not used.
+- Power figures are the docs' (plan A, step 5), not mine.
+- Frame limits below the natural rate (`fps 4`, `2.5`, `1.5` in `INPUT`) were used to vary the frame interval at one speed.

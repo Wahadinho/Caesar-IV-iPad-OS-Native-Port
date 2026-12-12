@@ -41,6 +41,7 @@ int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 s
 int port_skeletons_sample(const uint32_t args[6]);      // before each sample the game makes (animtables.c's hook): 1 if made ahead
 void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes itself
 uint32_t port_skeletons_scratch(void);        // inside a job: this slot's own scratch pose
+extern uint32_t port_granny_changes;          // animtables.c: grows when an animation's table or a Granny file changes
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock

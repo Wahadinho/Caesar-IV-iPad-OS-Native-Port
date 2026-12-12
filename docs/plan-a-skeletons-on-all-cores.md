@@ -6,15 +6,17 @@ Written 12 December 2026, for your agreement before any building starts. It cove
 
 In Roma et Nero, Granny's sampling of skeletons is 23% of a paused frame, about 16 ms of the 70 ms. Only the sampling can go to other cores. The rest of each skeleton's update stays in order on the main thread: animation controls, sounds, and marking what has changed.
 
+*Corrected 12 December 2026: the runs below called "normal speed" clicked (1124, 777), which is the game's **Slow** speed; Normal is (1156, 777) and Fast (1188, 777), as the game's own tooltips show. Those rows are relabelled Slow. Roma et Nero at real Normal speed runs at about 4.4 frames a second (see the [cores and graphics plan](cores-and-gpu-plan.md)).*
+
 | Roma et Nero | Today | After plan A (estimate) |
 |---|---|---|
 | Paused | 14 frames a second | 17 to 18 |
-| Normal speed | 8 | about 9 |
-| Fast | 5 | about 5.5 |
+| Slow speed | 8 | about 9 |
+| Normal, the save's own speed (called fast until 12 December) | 5 | about 5.5 |
 
 Caralis, with about 200 skeletons, gains a few percent.
 
-*Measured in step 5: paused 13.3 to 15.6 frames a second, normal speed 7.4 to 8.5, and Caralis unchanged. See "Steps 4 and 5: done".*
+*Measured in step 5: paused 13.3 to 15.6 frames a second, Slow speed 7.4 to 8.5, and Caralis unchanged. See "Steps 4 and 5: done".*
 
 On its own this is a modest gain. Its larger value is step 1: once translated code can run on several threads, plan B can follow. Plan B runs the simulation and the drawing side by side and is the bigger gain in big cities. After step 1 is measured, B could also come before steps 2 to 4.
 
@@ -51,7 +53,7 @@ Several things are now held once for the whole program and become per-thread:
 The change is made in `port/patch_runtime.py`, behind a switch, so the current build stays available.
 
 - **Build:** everything is recompiled into separate folders, and the old program stays untouched.
-- **Measure:** Caralis without a frame limit, and Roma et Nero paused and at normal speed, against today's build.
+- **Measure:** Caralis without a frame limit, and Roma et Nero paused and at Slow speed, against today's build.
 - **Check:** `tools/difftest_fast.py` and `tools/ehdiff.sh`, pictures, and ten minutes of Caralis.
 - **Go or stop:** at most 3% slower on one thread. If it is more, I try a faster way to reach per-thread data, which reads it through the thread register in two instructions. If that fails too, I report back with numbers before going on.
 
@@ -100,7 +102,7 @@ A thread's block is set up the first time it enters translated code. Two values 
 | | Today's build | Per-thread build |
 |---|---|---|
 | Roma et Nero paused | 13.7 / 13.9 frames a second | 14.2 / 13.9 |
-| Roma et Nero normal speed | 7.7 / 8.1 | 7.8 / 7.9 |
+| Roma et Nero Slow speed | 7.7 / 8.1 | 7.8 / 7.9 |
 | Caralis, no frame limit | 64.2 / 64.4 | 64.0 / 64.3 |
 
 The two builds were run alternately, twice each. Processor power in Caralis was 6.56 W against 6.63 W, which is within the noise. The faster fallback (reading the block through the thread register) isn't needed.
@@ -175,7 +177,7 @@ Switching the timers off instead would have meant changing 110 places in Granny'
 | City | Samples | Sampled again | Threads | Differ | Host stack a sample needs |
 |---|---|---|---|---|---|
 | Caralis, fastest speed | 95,000 | 378,000 | up to 12 | 0 | at most 4 KB (GCD's threads have 512 KB) |
-| Roma et Nero, normal speed | 930,000 | 5.3 million | up to 12 | 0 | at most 4 KB |
+| Roma et Nero, Slow speed | 930,000 | 5.3 million | up to 12 | 0 | at most 4 KB |
 
 In both runs, no timer was registered after the start. Today's build runs the same check one copy at a time: 95,000 samples in Caralis, 0 differ.
 
@@ -213,7 +215,7 @@ Granny's "current timer" pointer is saved and put back around a batch. The worke
 | City | Check | Result |
 |---|---|---|
 | Caralis, 75 s | `SKELETONS=check`: samples ahead, then the game samples in the old order and bones and clocks are compared bit for bit | 280,000 compared, 0 differ |
-| Roma et Nero, normal speed | the same | 5.9 million compared, 0 differ |
+| Roma et Nero, Slow speed | the same | 5.9 million compared, 0 differ |
 | Nicomedia, 15,550 people | the same | 2.28 million compared, 0 differ |
 | Caralis and Roma et Nero | `TRACE=controls`: calls to Granny's 14 control functions and FreeModelInstance on a model sampled ahead and still waiting for its turn | 0 (of 6,736 and 100,268 calls by the city being ready; none logged in the whole run) |
 | Caralis and Roma et Nero | `SKELETONS_AUDIT`: all writable guest memory (0.9 and 1.9 GB) compared before and after one batch on one thread | All writes in our poses, the scratch poses, the controls, the stack and Granny's timers. 3 bytes in Granny's root timer record, its statistics, which the game never reads |
@@ -231,19 +233,19 @@ Each figure is the average of two runs, alternating, on the THREADS=1 build, wit
 | Paused: frames a second | 13.3 | 15.3 | 15.5 | 15.6 |
 | Paused: power, CPU | 6.0 W, 108% | 6.8 W, 133% | 7.0 W, 144% | 7.0 W, 151% |
 | Paused: energy a frame | 0.45 J | 0.45 J | 0.45 J | 0.45 J |
-| Normal speed: frames a second | 7.4 | 8.4 | 8.4 | 8.5 |
-| Normal speed: power, CPU | 5.7 W, 109% | 6.3 W, 123% | 6.3 W, 128% | 6.2 W, 131% |
-| Normal speed: energy a frame | 0.77 J | 0.75 J | 0.75 J | 0.73 J |
+| Slow speed: frames a second | 7.4 | 8.4 | 8.4 | 8.5 |
+| Slow speed: power, CPU | 5.7 W, 109% | 6.3 W, 123% | 6.3 W, 128% | 6.2 W, 131% |
+| Slow speed: energy a frame | 0.77 J | 0.75 J | 0.75 J | 0.73 J |
 
 | Caralis | Old order | Ahead (default) |
 |---|---|---|
 | Limit 60 | 48.8 frames a second, 6.06 W, 114% | 49.3, 6.14 W, 113% |
 | Limit 30 | 30.0, 3.98 W, 70% | 30.0, 4.00 W, 70% |
 
-- **Roma et Nero gets 17% more frames paused and 15% more at normal speed**, the estimate's range. The energy for each frame stays the same, so power rises with the frame rate.
+- **Roma et Nero gets 17% more frames paused and 15% more at Slow speed**, the estimate's range. The energy for each frame stays the same, so power rises with the frame rate.
 - **Four threads give nearly all of it.** A batch of 5,600 models takes 13 ms on 4 threads and 9 ms on 12, out of a 64 ms frame, and the rest of the frame stays on the game's thread. Low Power Mode already caps the workers at 4. These runs still copied the game's pose first; without the copy a batch on 12 threads takes 8.8 ms instead of 9.0.
 - **Caralis doesn't change**, at 60 or at 30. Its batches are small: about 100 models, which run the old way, or about 340 on 3 threads. With these settings Caralis doesn't reach 60. An earlier run with the settings of the time did, 59.7 against 59.6, with the same power.
-- Not measured: fast speed, and a real battery. The 30 limit stands in for the battery.
+- Not measured: Normal and Fast speed, and a real battery. The 30 limit stands in for the battery.
 
 ## Risks
 
