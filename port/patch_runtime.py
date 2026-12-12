@@ -3,7 +3,8 @@
 host_lite.c  threads keep their SSE registers across a hand-over (they are global, and loops hand over while using
              them); an unknown target first tries a catch block's continuation, then the GOG wrapper's hooks; an
              unimplemented import says who called it with what; each thread gets its copy of the game's
-             thread-local variables.
+             thread-local variables. A thread running a job of port/workers.c never hands the machine over, and may call
+             only the imports that are safe on any thread.
 kernel32_crt.c  guest threads get a 32 MB host stack.
 kernel32.c   a waiting thread looks at what it waits for without taking the machine, and takes it only when there is something
              to take: the game's sound threads wait all the time, and each look stopped the main thread (17 % of a city frame).
@@ -83,6 +84,8 @@ patch('host_lite.c', [
      'uint16_t  g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;\n#ifndef RECOMP_THREADS\nuint16_t  g_fpu_cw = 0x027F;\nuint64_t  g_mm[8];\nxmm_t     g_xmm[8];\nuint32_t  g_mxcsr = 0x1F80;\nuint32_t  g_fs_base, g_gs_base;\n#endif\n'),
     ('static uint32_t g_last_import_va;', 'static HLE_PER_THREAD uint32_t g_last_import_va;'),
     ('static volatile uint32_t g_pending_shim;', 'static HLE_PER_THREAD volatile uint32_t g_pending_shim;'),
+    ('void hle_yield(void) {\n    if (!g_waiters || !g_ms.depth) return;', 'extern __thread int port_worker;        /* port/workers.c: this thread runs a job */\nvoid port_worker_import(const char *name);\nvoid hle_yield(void) {\n    if (!g_waiters || !g_ms.depth || port_worker) return;'),
+    ('    uint32_t i = g_pending_shim;\n    if (g_waiters) hle_yield();\n', '    uint32_t i = g_pending_shim;\n    if (port_worker) port_worker_import(g_shim[i].name);\n    else if (g_waiters) hle_yield();\n'),
     ('uint32_t  g_cur_func;\n', ''),
     ('    uint64_t mm[8];\n} regs_t;', '    uint64_t mm[8];\n    xmm_t    xmm[8];\n    int64_t  sti[8];\n    uint32_t mxcsr;\n} regs_t;'),
     ('    memcpy(r->mm, g_mm, sizeof g_mm);\n}', '    memcpy(r->mm, g_mm, sizeof g_mm);\n    memcpy(r->xmm, g_xmm, sizeof g_xmm); r->mxcsr = g_mxcsr; memcpy(r->sti, g_st_i64, sizeof r->sti);\n}'),

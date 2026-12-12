@@ -12,6 +12,7 @@
 #include <sys/ucontext.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include "port.h"
 #include "pe_loader.h"
@@ -142,6 +143,10 @@ static int on_battery(void) {                   // ON_BATTERY=1 or 0 stands in f
     CFTypeRef i = IOPSCopyPowerSourcesInfo(); int on = i && CFEqual(IOPSGetProvidingPowerSourceType(i), CFSTR(kIOPMBatteryPowerKey)); if (i) CFRelease(i); return on;
 }
 double port_frame_limit(void) { return battery30() && on_battery() ? 30 : 60; }
+int port_worker_cap(void) {                     // threads for port_parallel: the performance cores; 4 in Low Power Mode or when the Mac runs hot
+    static int perf; if (!perf) { size_t z = sizeof perf; if (sysctlbyname("hw.perflevel0.logicalcpu", &perf, &z, NULL, 0) || perf < 1) perf = 4; }
+    NSProcessInfo *p = NSProcessInfo.processInfo; return p.lowPowerModeEnabled || p.thermalState >= NSProcessInfoThermalStateSerious ? (perf < 4 ? perf : 4) : perf;
+}
 double port_seconds(void) { static double t0; double t = CACurrentMediaTime(); if (!t0) t0 = t; return t - t0; }     // since the start
 // The Settings window, Command-comma: the port's own options, apart from the game's
 static NSWindow *settings; static NSButton *trackpad_box, *battery_box;
@@ -343,6 +348,7 @@ int main(int argc, char **argv) {
     hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
     mach_enter();
     load_dlls(); load_game("work/lift/C4l.exe"); port_trackpad_init(); port_animtables_init(); chdir(cwd);
+    if (getenv("WORKERS") && (!strcmp(getenv("WORKERS"), "test") || !strcmp(getenv("WORKERS"), "guard"))) port_workers_test();
     hle_call_guest(0x6AC89F, 0, NULL);            // the game's C runtime start, which calls WinMain
     port_log("the entry point returned"); return 0;
 }

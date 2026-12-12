@@ -55,7 +55,7 @@ The change is made in `port/patch_runtime.py`, behind a switch, so the current b
 
 ### 2. A pool of worker threads (1 to 2 days)
 
-- **Our own threads, not GCD's.** Translated code needs large stacks, and GCD's threads have 512 KB. Each worker also needs its own guest stack and thread block, set up once.
+- **Our own threads, not GCD's.** Translated code needs large stacks, and GCD's threads have 512 KB. Each worker also needs its own guest stack and thread block, set up once. *Changed on 12 December: GCD after all (`dispatch_apply`), as the side session proposed. Each batch borrows a guest stack and thread block, and a job's host stack use is measured before it runs on GCD's threads. See "Step 2: done".*
 - **How many:** one per performance core, minus the main thread. Fewer in Low Power Mode or when the Mac runs hot, checked at every batch.
 - **How work is handed out:** in many small pieces, through a shared counter. This works on any Mac, without a fixed number of cores.
 - **While the workers run:** the main thread waits and keeps the machine lock. Sound and timer threads then wait, as they do today while the main thread runs.
@@ -123,6 +123,34 @@ The two builds were run alternately, twice each. Processor power in Caralis was 
 - Sound heard by a person. The test runs had the volume at zero, though the sound threads ran.
 
 **Also changed.** The link step no longer copies mtld3d's library over `work/port/libd3d9.dylib` every time. It replaces it only when mtld3d has changed, and by a new file, so a game that is already running keeps its copy.
+
+## Step 2: done, 12 December 2026
+
+The THREADS=1 build can run translated code on all cores. Nothing in the game uses it yet: that comes in step 4. Today's build has the same code, but there it runs every job on the calling thread, one after another.
+
+**How it works** (`port/workers.c`):
+
+- `port_parallel(n, job, ctx)` runs `job(ctx, i)` for every `i` below `n` and returns when all are done.
+- **Threads.** It uses GCD's `dispatch_apply` with the queue GCD picks for the caller (`DISPATCH_APPLY_AUTO`), as the side session proposed. The game's thread takes part too. No threads of our own wait between frames.
+- **How many.** The number of batches caps how many threads take part: one per performance core (12 on this Mac), 4 in Low Power Mode or when the Mac runs hot. `WORKERS=<n>` sets it.
+- **Sharing the work.** Each batch takes pieces through a shared counter, eight pieces a thread, so a slower core simply takes fewer.
+- **What a batch borrows.** A guest stack (1 MB) and a thread block, from a set made once. It keeps its thread's registers and floating-point state as they were, so the game's thread can take part from the middle of translated code.
+- `port_worker_call(va, n, args)` calls a translated function inside a job, without the machine lock. The thread that called `port_parallel` holds the lock, so sound and timer threads wait as they do whenever the game's thread runs.
+- **Windows functions.** A job may call only those that are safe on any thread: the heap (it has its own lock), clocks, last error and interlocked operations. Any other stops the game with its name, instead of racing. A job never hands the machine to another thread.
+- `port_stack_used(job, ctx, i)` measures how much host stack a job needs, on a thread with a painted stack.
+
+**Checks:**
+
+| Check | Result |
+|---|---|
+| `WORKERS=test`: six translated D3DX maths functions (multiply, inverse, slerp, rotation, normalize, affine transformation) on 20,000 cases, once one call at a time, then 20 times in parallel | 0 differences, bit for bit; 12 threads took part; 7.5 ms one at a time, 0.6 ms in parallel |
+| `WORKERS=guard`: a job calls `Sleep` the way translated code calls imports | The game stops: "a job on another core called Sleep, which is only safe on the game's own threads" |
+| Cost of `port_parallel` itself, 1,750 empty jobs | About 2 µs |
+| Host stack | A maths job needs 4 KB; GCD's threads have 512 KB. Granny's sampling is measured in step 4 before it runs there. |
+| Today's build: the same test, jobs one after another | 0 differences |
+| Both builds: Caralis at the fastest speed | Loads and plays, no faults |
+
+**Not checked yet:** Low Power Mode and heat. They are read through `NSProcessInfo` at every batch but weren't simulated.
 
 ## Risks
 
