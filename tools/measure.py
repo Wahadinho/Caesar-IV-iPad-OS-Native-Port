@@ -37,7 +37,7 @@ for label, start, length in phases:
     while frame() < int(start) and p.poll() is None: time.sleep(.2)
     if p.poll() is not None: print(label, 'ended early'); break
     f, t = next_line(); a, g = usage(p.pid), graphics(p.pid); time.sleep(max(0, float(length) - 1)); e, u = next_line(); b, h = usage(p.pid), graphics(p.pid); d = u - t
-    print(f"{label}: {(e - f) / d:.0f} frames/s | CPU {100 * (b['cpu'] - a['cpu']) / d:.0f}% of one core, {(b['energy'] - a['energy']) / d:.2f} W | GPU busy {100 * (h - g) / d:.1f}% | memory {b['memory']:.2f} GB | wake-ups {(b['wakes'] - a['wakes']) / d:.0f}/s", flush=True)
+    print(f"{label}: {(e - f) / d:.1f} frames/s | CPU {100 * (b['cpu'] - a['cpu']) / d:.0f}% of one core, {(b['energy'] - a['energy']) / d:.2f} W | GPU busy {100 * (h - g) / d:.1f}% | memory {b['memory']:.2f} GB | wake-ups {(b['wakes'] - a['wakes']) / d:.0f}/s", flush=True)
     if label.endswith('*'): subprocess.run(['sample', str(p.pid), '5', '-file', f'{OUT}/{name}.sample'], capture_output=True)
 if p.poll() is None: p.terminate()
 p.wait()

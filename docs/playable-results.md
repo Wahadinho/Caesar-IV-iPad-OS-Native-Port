@@ -136,6 +136,8 @@ The gestures are in `port/trackpad.c`. They move the game's own camera, so its l
 
 After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/patch_runtime.py`, repeat steps 3 and 4. Both sides must agree on where registers are kept.
 
+`make -f port/Makefile THREADS=1` builds a second program, `work/port/caesar4-mt`, in which each thread has its own registers. Steps 3 and 4 must first be compiled into `mt` folders with `-DRECOMP_THREADS`. Run it with `BIN=work/port/caesar4-mt port/run.sh`. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md).
+
 ## Frame limit
 
 Added 11 December 2026, step 1 of "What is left". The game draws at most 60 frames a second, or 30 on battery when "30 frames a second on battery" is checked in the Settings window (Command-comma). It is checked unless the player unchecks it. While the camera moves the limit is 60 on battery too, so moving the map stays smooth, and it goes back to 30 a third of a second after the camera stops. Unplugging or plugging in is noticed within a second. Before, the limit was the display's rate, 120 on this Mac.

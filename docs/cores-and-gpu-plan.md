@@ -105,6 +105,9 @@ The profile of loading is `work/port/measure/load1.sample`. The profiler slowed 
 
 ## Big city profile, 12 December 2026
 
+The next stages are planned in detail in [plan A](plan-a-skeletons-on-all-cores.md): stage 2, then the skeleton part of stage 3.
+
+
 Three completed cities from HeavenGames (Caesar IV downloads, "Completed Cities") were added as saves in `work/port/user/game/Data/Saved Games/`. The port's own saves go there, and `original/` is never written. The cities are Roma et Nero (60,240 people), Roma – Trade Empire (35,000) and Nicomedia (15,550). The downloads are kept in `work/cities/`.
 
 Roma et Nero, 1280x800 window, frame limit 60, measured with `tools/measure.py`:
@@ -135,7 +138,6 @@ What this means for the stages:
 ## Open questions
 
 - How many effect passes a frame has, and how often the instanced path is used.
-- Which big city to profile. Cities to download: HeavenGames, Caesar IV downloads, category "cities".
 - Whether any scene node can be reached twice, which would make splitting the walk harder.
 - Whether mtld3d can hand out its Metal buffers and textures. If not, our own renderer would need its own copies, or would have to draw through mtld3d with fewer calls.
-- How much speed per-thread registers cost. Stage 2 measures it before going on.
+- ~~How much speed per-thread registers cost.~~ Answered 12 December: too little to measure. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md).
