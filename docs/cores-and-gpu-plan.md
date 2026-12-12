@@ -55,7 +55,11 @@ Each stage is measured the same way before and after: processor time, energy and
 
 ## Not planned
 
-- **Bone positions on the graphics chip.** See above.
+- **Bone positions on the graphics chip.** See above. Weighed again on 12 December 2026, after plan A, with Roma et Nero on all cores:
+  - **What is left to gain.** Sampling now holds the game's thread for 8.8 ms of a 64 ms paused frame (14%) and of a 118 ms frame at normal speed (7%). Even with free sampling on the graphics chip, Roma et Nero would go from 15.6 to at most 18 frames a second paused, and from 8.5 to at most 9.2 at normal speed. In Caralis sampling is about 1.2 ms a frame, so at most about 7% of one core.
+  - **Room on the chip.** It is 8 to 13% busy in Roma et Nero, so there is room.
+  - **Cost.** Granny's sampling would have to be written again in Metal from the translated code: its curve formats, blending of several animations, loops and quaternions. That is weeks of work. The game reads the poses back in the same frame, so the game's thread would wait for the chip every frame. Results would no longer match bit for bit, so check mode could only compare within a tolerance.
+  - **Better uses of the time.** Not sampling again models whose animation clocks haven't moved, if they stand still while the game is paused, would give the same paused gain in days, checked bit for bit. At normal and fast speed the simulation is the larger part, which only plan B (simulation and drawing side by side) shortens.
 - **A 64-bit version of the game's code.** The port already runs as 64-bit arm64 code. Guest memory costs one instruction per access, and 32-bit pointers keep data small. The real costs are imitating the old processor, which stages 4 and 5 address.
 
 ## Stage 1: done, 12 December 2026
