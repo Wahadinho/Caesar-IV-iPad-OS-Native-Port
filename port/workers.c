@@ -44,7 +44,7 @@ static void make_slots(int n) {                // on the thread that holds the m
 }
 #endif
 
-typedef struct { void (*job)(void *, size_t); void *ctx; size_t n, piece; atomic_size_t next; atomic_int took; } work_t;
+typedef struct { void (*job)(void *, size_t); void *ctx; size_t n, piece; atomic_size_t next; atomic_int took; uint16_t fpu_cw; uint32_t mxcsr; } work_t;
 static _Atomic size_t least_stack = SIZE_MAX;            // the smallest host stack a batch ran on
 static void batch(void *w_, size_t b) {
     work_t *w = w_; (void)b;
@@ -55,7 +55,7 @@ static void batch(void *w_, size_t b) {
     char keep[offsetof(struct recomp_machine, r_stbuf)]; double st[8]; int64_t sti[8];
     if (!g_stp) g_stp = g_stbuf + X87_RING / 2, g_sti64p = g_sti64buf + X87_RING / 2;       // a thread new to translated code
     memcpy(keep, &g_machine, sizeof keep), memcpy(st, g_stp, sizeof st), memcpy(sti, g_sti64p, sizeof sti);
-    g_esp = slot[s].top, g_fs_base = slot[s].tib, g_fpu_cw = 0x027F, g_mxcsr = 0x1F80;
+    g_esp = slot[s].top, g_fs_base = slot[s].tib, g_fpu_cw = w->fpu_cw, g_mxcsr = w->mxcsr;     // rounding as on the thread that asked
     int was_slot = t_slot; t_slot = s;
 #endif
     int was = port_worker; port_worker = 1;
@@ -82,26 +82,45 @@ static int cap(void) {
 #endif
 }
 
-// How many slots a port_parallel of n jobs may use, made now: a caller that gives each slot something of its own (a scratch pose)
-// makes that many first, on this thread
-int port_worker_slots(size_t n) {
-#ifdef RECOMP_THREADS
+// How many threads a batch of n jobs may use now (WORKERS, Low Power Mode, heat), with a slot made for each. A caller that gives
+// each slot something of its own (a scratch pose) makes it for port_worker_slot_count() slots, then passes this number to
+// port_parallel_on: the cap may rise in between, and a slot made after would have nothing
+int port_worker_threads(size_t n) {
     int k = cap(); if ((size_t)k > n) k = (int)n;
     if (k > 32) k = 32;
     if (k < 1) k = 1;
-    make_slots(k); return slots;
+#ifdef RECOMP_THREADS
+    make_slots(k);
+#endif
+    return k;
+}
+int port_worker_slot_count(void) {             // the slots a batch may borrow
+#ifdef RECOMP_THREADS
+    return slots;
 #else
-    (void)n; return 1;
+    return 1;
+#endif
+}
+void port_worker_slot_info(int s, uint32_t *stack_lo, uint32_t *stack_hi, uint32_t *tib) {     // its guest stack and thread block
+#ifdef RECOMP_THREADS
+    *stack_lo = slot[s].top + 64 - STACK, *stack_hi = slot[s].top + 64, *tib = slot[s].tib;
+#else
+    (void)s; *stack_lo = *stack_hi = *tib = 0;
 #endif
 }
 
 static int last_took;                          // how many threads the last port_parallel used
-void port_parallel(size_t n, void (*job)(void *ctx, size_t i), void *ctx) {
+void port_parallel(size_t n, void (*job)(void *ctx, size_t i), void *ctx) { port_parallel_on(n, port_worker_threads(n), job, ctx); }
+void port_parallel_on(size_t n, int k, void (*job)(void *ctx, size_t i), void *ctx) {        // on at most k threads
     if (!n) return;
-    int k = cap(); if ((size_t)k > n) k = (int)n;
-    if (k > 32) k = 32;
-    work_t w = { job, ctx, n, n / ((size_t)k * 8) ? n / ((size_t)k * 8) : 1, 0, 0 };    // eight pieces a thread: a slow core takes fewer
+    if ((size_t)k > n) k = (int)n;
+    if (k < 1) k = 1;
 #ifdef RECOMP_THREADS
+    if (k > slots) k = slots ? slots : 1;      // only slots made already (port_worker_threads)
+#endif
+    work_t w = { job, ctx, n, n / ((size_t)k * 8) ? n / ((size_t)k * 8) : 1, 0, 0, 0x027F, 0x1F80 };    // eight pieces a thread: a slow core takes fewer
+#ifdef RECOMP_THREADS
+    w.fpu_cw = g_fpu_cw, w.mxcsr = g_mxcsr;
     make_slots(k);
     if (k > 1) dispatch_apply_f((size_t)k, DISPATCH_APPLY_AUTO, &w, batch); else
 #endif
@@ -114,7 +133,7 @@ typedef struct { void (*job)(void *, size_t); void *ctx; size_t i, used; } probe
 static void *probe(void *u) {
     probe_t *p = u; char *sp = __builtin_frame_address(0); const size_t span = 4u << 20;
     memset(sp - span, 0xA5, span - 4096);
-    work_t w = { p->job, p->ctx, p->i + 1, 1, p->i, 0 }; batch(&w, 0);
+    work_t w = { p->job, p->ctx, p->i + 1, 1, p->i, 0, 0x027F, 0x1F80 }; batch(&w, 0);
     char *q = sp - span; while (q < sp && *q == (char)0xA5) q++;
     p->used = (size_t)(sp - q); return NULL;
 }

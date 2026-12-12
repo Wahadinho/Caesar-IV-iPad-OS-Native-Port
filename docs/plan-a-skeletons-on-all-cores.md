@@ -14,6 +14,8 @@ In Roma et Nero, Granny's sampling of skeletons is 23% of a paused frame, about 
 
 Caralis, with about 200 skeletons, gains a few percent.
 
+*Measured in step 5: paused 13.3 to 15.6 frames a second, normal speed 7.4 to 8.5, and Caralis unchanged. See "Steps 4 and 5: done".*
+
 On its own this is a modest gain. Its larger value is step 1: once translated code can run on several threads, plan B can follow. Plan B runs the simulation and the drawing side by side and is the bigger gain in big cities. After step 1 is measured, B could also come before steps 2 to 4.
 
 ## How the work is split
@@ -70,8 +72,8 @@ The change is made in `port/patch_runtime.py`, behind a switch, so the current b
 ### 4. Skeletons on all cores (2 days)
 
 - Hooks only through the game's own tables, as with the trackpad and the animation cache. No changes to the game's code.
-- `SKELETONS=1` turns it off.
-- `SKELETONS=check` keeps the old order and calls Granny at the old place, then compares the result with the workers' result for every skeleton, every frame, bit for bit. The comparison covers the bones and the animation clocks. A difference is logged and switches the parallel path off.
+- `SKELETONS=1` turns it off. *Changed when built: `SKELETONS=0` turns it off, as `ANIMTABLES=0` does.*
+- `SKELETONS=check` keeps the old order and calls Granny at the old place, then compares the result with the workers' result for every skeleton, every frame, bit for bit. The comparison covers the bones and the animation clocks. A difference is logged and switches the parallel path off. *As built: check mode always keeps the game's own sample, so a difference is logged and counted, and there is nothing to switch off.*
 - Checked in Caralis, Nicomedia and Roma et Nero, several minutes each, before it is on by default.
 
 ### 5. Measure, docs, commit (half a day)
@@ -168,7 +170,7 @@ Switching the timers off instead would have meant changing 110 places in Granny'
 
 **Granny's choice of SIMD routines.** It is made once on loading. Two threads making it at once would write the same four values.
 
-**`SKELETONS=check`.** After each sample the game makes, the same model is sampled again on every worker slot at once, each into a pose of its own. Each result is compared with the game's, bit for bit. The game's sample has already moved the animations' clocks on, so sampling again only reads them. Every 5,000 samples the log says how many differed, and how much host stack one sample needed.
+**`SKELETONS=resample`** (called `SKELETONS=check` until step 4 took that name). After each sample the game makes, the same model is sampled again on every worker slot at once, each into a pose of its own. Each result is compared with the game's, bit for bit. The game's sample has already moved the animations' clocks on, so sampling again only reads them. Every 5,000 samples the log says how many differed, and how much host stack one sample needed.
 
 | City | Samples | Sampled again | Threads | Differ | Host stack a sample needs |
 |---|---|---|---|---|---|
@@ -178,6 +180,70 @@ Switching the timers off instead would have meant changing 110 places in Granny'
 In both runs, no timer was registered after the start. Today's build runs the same check one copy at a time: 95,000 samples in Caralis, 0 differ.
 
 **Not covered.** Two different models sampled at once. The check samples one model on many threads, so it tests Granny's shared state, the scratch poses and the stacks, but not whether one model's sampling disturbs another's. Step 4's check compares the whole frame.
+
+## Steps 4 and 5: done, 12 December 2026
+
+Granny samples the skeletons of each walk on the worker threads, ahead of the walk, while the game falls behind its frame limit. All of it is in `port/skeletons.c`, hooked through the game's import table. Nothing in the game's code is changed.
+
+**How it works.** Each frame the game walks a list of animated models. For each one that needs it, the update sets the model's clock, has Granny sample it, then goes on with animations, sounds and children. The port hooks the clock call:
+
+1. When the walk sets the clock of its first sampled model, the port lists the rest of the walk with the update's own rules. A model is listed if it is flagged as needing an update, has animations, and is either always sampled or still before its stop time.
+2. Each listed model gets a job on a worker. The job sets its clock as the walk would and samples it into a pose of ours. Granny writes every bone and reads none, so the pose needn't start as a copy of the game's (the pattern check below).
+3. At the model's own turn, the walk sets its clock again. Nothing moves, because the time is the same. Then the sample hook copies our pose into the game's instead of sampling.
+
+Not listed, so sampled in the old order:
+- models nested in other models, which come through the children's update;
+- a model that shares an animation control with one already listed;
+- a frame in which any listed model's game speed differs from the first one's: that frame's batch is dropped.
+
+Granny's "current timer" pointer is saved and put back around a batch. The workers round as the game's thread does.
+
+**Safety at each turn.**
+- When the walk reaches a model, the port checks its animation controls before the game sets its clock. They must be byte for byte as our sample left them, and the model must hold the same controls in the same order.
+- If anything differs, the clock values our sample moved are put back wherever nothing else has written them since. The model is then sampled in the old order.
+- The same check runs again at the sample. A model the walk never reaches is counted and logged.
+
+**When it runs.** Only when it helps:
+- **Starting.** It starts when a frame's work takes more than 95% of the frame limit's period. It stops when the frame would fit in 90% without it; that estimate uses the time one sample takes in the old order, measured as it runs.
+- **Thread count.** A batch gets one thread per 150 models (`SKELETONS_PER_THREAD`), up to the worker cap. A batch that would get one thread runs the old way.
+- **Default.** It is the default in the THREADS=1 build. `SKELETONS=0` turns it off.
+
+**Checks.**
+
+| City | Check | Result |
+|---|---|---|
+| Caralis, 75 s | `SKELETONS=check`: samples ahead, then the game samples in the old order and bones and clocks are compared bit for bit | 280,000 compared, 0 differ |
+| Roma et Nero, normal speed | the same | 5.9 million compared, 0 differ |
+| Nicomedia, 15,550 people | the same | 2.28 million compared, 0 differ |
+| Caralis and Roma et Nero | `TRACE=controls`: calls to Granny's 14 control functions and FreeModelInstance on a model sampled ahead and still waiting for its turn | 0 (of 6,736 and 100,268 calls by the city being ready; none logged in the whole run) |
+| Caralis and Roma et Nero | `SKELETONS_AUDIT`: all writable guest memory (0.9 and 1.9 GB) compared before and after one batch on one thread | All writes in our poses, the scratch poses, the controls, the stack and Granny's timers. 3 bytes in Granny's root timer record, its statistics, which the game never reads |
+| Caralis and Roma et Nero | `SKELETONS=check` with `SKELETONS_FILL=1`: our pose filled with a pattern before sampling | 500,000 and 3.5 million compared, 0 differ |
+| Caralis | `SKELETONS=check` on the final code | 420,000 compared, 0 differ; today's one-thread build: 380,000, 0 differ |
+
+In check mode the controls are put back after the workers' sample, and every model had them back exactly: 0 not put back.
+
+**Measurements.**
+
+Each figure is the average of two runs, alternating, on the THREADS=1 build, with the settings copied from today's game (`work/port/user-test`). Power is the game's own, as `tools/measure.py` reads it. "30" is the limit the port uses on battery, set with `fps 30`.
+
+| Roma et Nero | Old order | Ahead, 4 threads | 8 threads | All cores (12) |
+|---|---|---|---|---|
+| Paused: frames a second | 13.3 | 15.3 | 15.5 | 15.6 |
+| Paused: power, CPU | 6.0 W, 108% | 6.8 W, 133% | 7.0 W, 144% | 7.0 W, 151% |
+| Paused: energy a frame | 0.45 J | 0.45 J | 0.45 J | 0.45 J |
+| Normal speed: frames a second | 7.4 | 8.4 | 8.4 | 8.5 |
+| Normal speed: power, CPU | 5.7 W, 109% | 6.3 W, 123% | 6.3 W, 128% | 6.2 W, 131% |
+| Normal speed: energy a frame | 0.77 J | 0.75 J | 0.75 J | 0.73 J |
+
+| Caralis | Old order | Ahead (default) |
+|---|---|---|
+| Limit 60 | 48.8 frames a second, 6.06 W, 114% | 49.3, 6.14 W, 113% |
+| Limit 30 | 30.0, 3.98 W, 70% | 30.0, 4.00 W, 70% |
+
+- **Roma et Nero gets 17% more frames paused and 15% more at normal speed**, the estimate's range. The energy for each frame stays the same, so power rises with the frame rate.
+- **Four threads give nearly all of it.** A batch of 5,600 models takes 13 ms on 4 threads and 9 ms on 12, out of a 64 ms frame, and the rest of the frame stays on the game's thread. Low Power Mode already caps the workers at 4. These runs still copied the game's pose first; without the copy a batch on 12 threads takes 8.8 ms instead of 9.0.
+- **Caralis doesn't change**, at 60 or at 30. Its batches are small: about 100 models, which run the old way, or about 340 on 3 threads. With these settings Caralis doesn't reach 60. An earlier run with the settings of the time did, 59.7 against 59.6, with the same power.
+- Not measured: fast speed, and a real battery. The 30 limit stands in for the battery.
 
 ## Risks
 

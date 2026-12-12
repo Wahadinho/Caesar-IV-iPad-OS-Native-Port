@@ -13,7 +13,7 @@ extern const port_dll_t port_dlls[];          // the translated DLLs (work/port/
 uint32_t port_export(const char *name);       // a translated DLL's function, or 0
 uint32_t port_proc_address(uint32_t base, uint32_t name);
 
-extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[];
+extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[], port_skeleton_shims[];
 
 // strings: a guest UTF-16 string as UTF-8 in this thread's scratch, and back into a guest buffer
 char *port_utf8(uint32_t wide, char *out, size_t n);
@@ -31,10 +31,15 @@ uint32_t port_worker_call(uint32_t va, int n, const uint32_t *args);
 void port_workers_test(void);
 size_t port_stack_used(void (*job)(void *ctx, size_t i), void *ctx, size_t i);    // host stack one job needs
 int port_worker_slot(void);                   // inside a job: which borrowed slot (stack, thread block) it runs on, 0 to port_worker_slots(n) - 1
-int port_worker_slots(size_t n);              // the slots a port_parallel of n jobs may use; makes them first
+int port_worker_threads(size_t n);            // threads a batch of n jobs may use now; makes a slot for each
+int port_worker_slot_count(void);             // slots a batch may borrow (give each its own data for this many)
+void port_worker_slot_info(int s, uint32_t *stack_lo, uint32_t *stack_hi, uint32_t *tib);
+void port_parallel_on(size_t n, int threads, void (*job)(void *ctx, size_t i), void *ctx);   // port_parallel on at most that many threads
 // skeletons.c: Granny sampled on several threads (plan A steps 3 and 4)
 void port_skeletons_init(void); void port_skeletons_report(const char *when);
-void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes (animtables.c's hook)
+int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 sample ahead, 2 check, 3 step 3's resample check
+int port_skeletons_sample(const uint32_t args[6]);      // before each sample the game makes (animtables.c's hook): 1 if made ahead
+void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes itself
 uint32_t port_skeletons_scratch(void);        // inside a job: this slot's own scratch pose
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all

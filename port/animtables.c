@@ -130,7 +130,9 @@ static void add_binding(void) {                // builder, model, mesh binding, 
 static void end(void) { uint64_t t = now(); recomp_lookup(END)(); end_ns += now() - t; ends++; }
 static void sample(void) {                     // (model, bones, offset, scratch, result, allowed error): kept, as Granny's ret takes them off the stack
     uint32_t a[6]; for (int i = 0; i < 6; i++) a[i] = A32(i);
-    samples++; recomp_lookup(SAMPLE)(); port_skeletons_sampled(a);
+    samples++;
+    if (port_skeletons_sample(a)) RETV(6);     // made ahead, on another core (skeletons.c)
+    recomp_lookup(SAMPLE)(); port_skeletons_sampled(a);
 }
 
 void port_animtables_report(const char *when) {
@@ -150,5 +152,5 @@ void port_animtables_init(void) {               // after the game is loaded
     if (mode) open_file(), MEM32(IMPORT_FILE_INFO) = hle_resolve("Granny::GetFileInfo"), MEM32(IMPORT_FREE) = hle_resolve("Granny::FreeFile");
     if (mode || port_trace("counts")) MEM32(IMPORT_ADD) = hle_resolve("Granny::AddMeshBinding");
     if (port_trace("counts")) MEM32(IMPORT_END) = hle_resolve("Granny::End");
-    if (port_trace("counts") || getenv("SKELETONS")) MEM32(IMPORT_SAMPLE) = hle_resolve("Granny::Sample");     // skeletons.c looks at every sample
+    if (port_trace("counts") || port_skeletons_mode()) MEM32(IMPORT_SAMPLE) = hle_resolve("Granny::Sample");    // skeletons.c looks at every sample
 }
