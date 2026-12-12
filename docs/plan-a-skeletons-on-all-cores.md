@@ -247,6 +247,60 @@ Each figure is the average of two runs, alternating, on the THREADS=1 build, wit
 - **Caralis doesn't change**, at 60 or at 30. Its batches are small: about 100 models, which run the old way, or about 340 on 3 threads. With these settings Caralis doesn't reach 60. An earlier run with the settings of the time did, 59.7 against 59.6, with the same power.
 - Not measured: Normal and Fast speed, and a real battery. The 30 limit stands in for the battery.
 
+## Kept samples: done, 12 December 2026
+
+While the game is paused nothing moves, yet the game sampled every skeleton every frame: in Roma et Nero about 2,300 samples a frame, on all cores. Now a model whose sample would have exactly the inputs of its last one keeps that sample's bones.
+
+**How it works.** This is in `port/skeletons.c`.
+
+- A sample's inputs are:
+  - its arguments;
+  - the model instance;
+  - the bindings in its ring;
+  - its controls' first 0x6C bytes;
+  - Granny's data: skeletons, animations and their detail tables.
+
+  Its outputs are the pose and those control bytes, as step 4's audit showed.
+- For each model the port remembers three things from its last sample:
+  - the inputs;
+  - the control bytes the sample left;
+  - a checksum of the pose.
+- **Kept when everything matches.** At the next sample, three conditions must hold:
+  - all inputs match byte for byte;
+  - no animation table or Granny file changed in between (`port_granny_changes`, counted in `port/animtables.c`);
+  - the pose still has its checksum.
+
+  Then the controls get the bytes the last sample left, and the pose stays as it is.
+- A freed model is forgotten, through a hook on FreeModelInstance.
+- **Only while the game is paused.** All of this happens only while the walk's clock stands where it was the frame before. When the clock moves, no animated model can keep its sample. So nothing is noted or tested, and a frame at any speed costs what it did before.
+- **A paused city wakes no workers.** A model likely to keep its sample is left out of the batch: its controls are as at its last sample, and its clock already stands where the walk sets it. The full test at its turn decides.
+- **The game's scratch pose (0xD1A014) may stay as it was.** Only the game's own Update reads it, and only to hand it to the sample.
+- `SKELETONS_REUSE=0` turns it off.
+
+**Checks:**
+
+| Check | Result |
+|---|---|
+| `SKELETONS=check`, Roma et Nero, paused then Slow then Normal: every sample that would be kept is still made by the game, then compared | 1.7 and 1.3 million in two runs: 0 differ, in bones or in control bytes |
+| The same in Caralis, paused from frame 2600 | 288,000: 0 differ |
+| Kept for real in Roma et Nero, with `TRACE=controls` | 1.86 million kept. Of the models left out of a batch, 0 then failed the full test. 0 Granny control calls on models waiting for their turn |
+| The paused picture | As before |
+
+**Measured.** Roma et Nero was run 4 times each way, in alternating order. Caralis was run twice each way.
+
+| | Off | On |
+|---|---|---|
+| Roma et Nero paused | 15.5 frames a second, 6.9 W, 150% | 16.2, 5.4 W, 110% |
+| Roma et Nero, Slow speed | 8.2 to 8.4 | 7.7 to 8.3 |
+| Roma et Nero, Normal speed | 4.1 to 4.5 | 4.2 to 4.4 |
+| Caralis, limit 60 | 47.6 to 47.9, 5.7 to 5.9 W | 47.3 to 47.7, 5.7 to 5.8 W |
+| Caralis, limit 30 | 30.0, 3.8 to 4.0 W | 30.0, 3.9 W |
+
+- **Paused, Roma et Nero uses a fifth less power and gets 5% more frames.** Each frame takes 0.33 J instead of 0.45.
+- **Frames rose less than the 14% estimated** from step 5's 8.8 ms batch. In these runs a paused frame's batches were about 1,100 models and 2 ms, and the tests take about 1 ms a frame on the game's thread.
+- **At Slow and Normal speed nothing changes.** Those frames run the same code with it on as with it off; the spread is the noise of a running simulation, and the energy a frame is the same.
+- **Memory:** about 32,000 models remembered in Roma et Nero, about 40 MB.
+
 ## Risks
 
 - **Per-thread data may cost more than 3% on one thread.** Step 1 measures this before anything else is built on it.
