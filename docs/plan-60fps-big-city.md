@@ -204,16 +204,39 @@ This is the stage that makes every later one count. Without it, frames at Normal
 - **Not checkable bit for bit.** Two runs of this game never match (D). How a city develops could shift. The original has the same spread between a slow and a fast PC.
 - **Power:** unchanged. The same core is busy; it draws more frames instead of thinking more often.
 
-- **Proposed for stage 2 by another session (12 December), not yet decided:**
-  - **Default thinking rate as the game at 30 frames a second.** Waits become figures 333 ms, off screen and missiles 167 ms, buildings 833 ms, rubble 1,667 ms. Thirty is within what the original ran at on the PCs of its day (about 20 to 60). In Caralis at 60 frames it would roughly halve the thinking.
-  - **Count waits in real time, not game time**, as the original does at a steady frame rate. Game time would triple the thinking at Fast speed, where big cities already fall behind.
-  - **In big cities the budget decides.** Roma et Nero at 333 ms would need about 3.4 cores. With half a core people think about every 4 s, and with a core of its own (stage 6) about every 1.5 s.
-  - **A setting:** "Thinking rate: as the game at 20 / 30 / 60 frames".
-  - **The city comparison** should also include a small city at the default rate against today's behaviour.
-- **To check before stage 2 starts:**
-  - Whether missiles (`OffScreenMissilePulseLength`) and rubble also need scaling: the plan names only three variables.
-  - Whether "Max" in the constants' names means units may ask for shorter waits.
-  - What happens to tile claims (`Avoidance/TimeSeperationMilliseconds` = 1000, in game milliseconds) when people think less often than once a second, as in Roma et Nero today (every 2.3 s).
+- **Decided on 12 December:** thinking as the game at 30 frames a second, counted in real time; the budget decides in big cities; the setting offers 20, 30 and 60. Thirty is within what the original ran at on the PCs of its day (about 20 to 60).
+- **The three questions asked before the stage started:**
+  - Missiles, rubble and every other wait: our runner turns the whole wheel by the clock instead of setting the three variables of step a, so every wait of every kind of unit lasts what it did at 30 frames, with no constant changed. Nothing is ever put in the bucket being run (C), so pacing the buckets paces everything.
+  - "Max" in the names: the pulse lengths are what units ask for; the wheel caps any wait at 100 buckets (`MaxPulseLength`). With the wheel paced, a shorter wait is simply fewer buckets, at 30 a second.
+  - Tile claims (`Avoidance/TimeSeperationMilliseconds`, 1,000 game milliseconds): at 30 buckets a second a walker thinks every third of a second, so claims outlast its next decision, as at 30 frames in the original. In Roma et Nero people think every 3.5 s with our runner, against 2.3 s today; claims were already shorter than that gap. Nothing in the pictures showed people walking through each other, but this was not looked at closely.
+
+### Stage 2 results, 12 December 2026
+
+Our runner (`port/pulses.c`) turns the game's wheel by the clock: 30 buckets a second by default, as the original at 30 frames a second, with at most half of the game's thread (a fifth while the map moves). It lets each unit think through the game's own functions in the game's own order, stops a bucket partway when its time is up, and goes on next frame. The Settings window offers 20, 30 and 60. `PULSES=frames` is the game's own loop, `PULSES=check` the game's own loop followed by our model of the wheel.
+
+**Checks**
+
+- `PULSES=check`: 471,000 units in Caralis followed in the game's own order, 0 differences.
+- A save made by our runner partway through a bucket (99% of its frames end partway) loads under the game's own loop with 0 differences over 463,597 units, and loads back in the same run, going on at 30 buckets a second. A runner frame keeps no position: every entry it has used is blanked, as the game's removal does, so a frame starts at the bucket's first entry.
+- Caralis for six game months, the game's own loop at 30 frames a second against our runner at 30 buckets a second, two runs each, pictures at the same real times: November opens at 10,974 denarii in all four; later months stay within the spread of the game's own two runs (its run a lost 230 people in January, the others none). Comparing by frame number, or against the game's own loop at 50 frames, showed differences (an epidemic in January in our runs) that came from the test, not the runner.
+
+**Measured** (`tools/measure.py`, frames a second, round 1 / round 2, in turns; same build, threads, hidden 1280x800 window):
+
+| | Game's own loop | Our runner |
+|---|---|---|
+| Roma et Nero, paused | 16.1 / 16.0 | 16.7 / 17.0 |
+| Roma et Nero, Slow | 9.0 / 9.0 | 8.0 / 7.9 |
+| Roma et Nero, Normal | 4.9 / 4.8 | 7.3 / 7.5 |
+| Roma et Nero, Fast | 8.3 (?) / 2.8 | 5.1 / 5.7 |
+| Caralis | 48.2 / 47.1 | 47.8 / 46.1 |
+
+- Power stayed at 5.1–5.8 W throughout, so at Normal a frame costs 0.74 J instead of 1.07 J.
+- At Normal, Roma et Nero thinks 2.9 buckets a second, within half the thread: a walker every 3.5 s, against 2.3 s today. Thinking takes 70–93 ms of a 137–185 ms frame.
+- At Slow the game's own loop thinks only 9 buckets a second; ours tries for 30 and uses its half of the thread, so people think more often than today and frames are a little fewer.
+- Round 1's Fast for the game's own loop (8.3) is out of line with round 2 (2.8) and with Normal; not yet explained. Before trusting the Fast row, measure it again with `TRACE=pulses`.
+- Caralis doesn't change: its frames are set by drawing (thinking is under 1 ms a frame).
+
+**Not yet done:** the measurement with the map moving (step c is built: a fifth of the thread while the camera moves), the Fast check above, a longer `PULSES=check` run in Roma et Nero.
 
 ### Stage 3. Less animation work, and rest when nothing moves
 

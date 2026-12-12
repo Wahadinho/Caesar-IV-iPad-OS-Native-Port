@@ -143,25 +143,41 @@ static int on_battery(void) {                   // ON_BATTERY=1 or 0 stands in f
     CFTypeRef i = IOPSCopyPowerSourcesInfo(); int on = i && CFEqual(IOPSGetProvidingPowerSourceType(i), CFSTR(kIOPMBatteryPowerKey)); if (i) CFRelease(i); return on;
 }
 double port_frame_limit(void) { return battery30() && on_battery() ? 30 : 60; }
+static NSString *const THINK_RATE = @"ThinkingRate";         // the Settings window's: the original's frame rate whose thinking we keep, 20, 30 (default) or 60; THINK_RATE overrules it
+static int think_rate = -1;
+int port_think_rate(void) {                     // pulses.c asks each frame
+    if (think_rate < 0) { const char *t = getenv("THINK_RATE"); think_rate = t ? atoi(t) : (int)[NSUserDefaults.standardUserDefaults integerForKey:THINK_RATE]; }
+    return think_rate;
+}
 int port_worker_cap(void) {                     // threads for port_parallel: the performance cores; 4 in Low Power Mode or when the Mac runs hot
     static int perf; if (!perf) { size_t z = sizeof perf; if (sysctlbyname("hw.perflevel0.logicalcpu", &perf, &z, NULL, 0) || perf < 1) perf = 4; }
     NSProcessInfo *p = NSProcessInfo.processInfo; return p.lowPowerModeEnabled || p.thermalState >= NSProcessInfoThermalStateSerious ? (perf < 4 ? perf : 4) : perf;
 }
 double port_seconds(void) { static double t0; double t = CACurrentMediaTime(); if (!t0) t0 = t; return t - t0; }     // since the start
 // The Settings window, Command-comma: the port's own options, apart from the game's
-static NSWindow *settings; static NSButton *trackpad_box, *battery_box;
+static NSWindow *settings; static NSButton *trackpad_box, *battery_box; static NSPopUpButton *think_menu;
+static const int THINK_RATES[] = { 20, 30, 60 };
 static NSView *setting(NSButton *box, NSString *note) {      // a checkbox with a note under it
     NSTextField *t = [NSTextField wrappingLabelWithString:note]; t.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; t.textColor = NSColor.secondaryLabelColor; t.preferredMaxLayoutWidth = 300;
     NSStackView *n = [NSStackView stackViewWithViews:@[t]]; n.edgeInsets = NSEdgeInsetsMake(0, 20, 0, 0);
     NSStackView *v = [NSStackView stackViewWithViews:@[box, n]]; v.orientation = NSUserInterfaceLayoutOrientationVertical; v.alignment = NSLayoutAttributeLeading; v.spacing = 4; return v;
 }
-static void settings_state(void) { trackpad_box.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; battery_box.state = battery30() ? NSControlStateValueOn : NSControlStateValueOff; }
+static void settings_state(void) {
+    trackpad_box.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; battery_box.state = battery30() ? NSControlStateValueOn : NSControlStateValueOff;
+    for (int i = 0; i < 3; i++) if (THINK_RATES[i] == port_think_rate()) [think_menu selectItemAtIndex:i];
+}
 static void make_settings(id target) {
     if (settings) return;
     trackpad_box = [NSButton checkboxWithTitle:@"Trackpad controls" target:target action:@selector(switchTrackpad:)];
     battery_box = [NSButton checkboxWithTitle:@"30 frames a second on battery" target:target action:@selector(switchBattery30:)];
+    think_menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [think_menu addItemsWithTitles:@[@"20 frames a second", @"30 frames a second", @"60 frames a second"]]; think_menu.target = target; think_menu.action = @selector(switchThinkRate:);
+    NSStackView *think = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"People think as the game did at"], think_menu]];
+    NSTextField *tn = [NSTextField wrappingLabelWithString:@"How often the city's people decide what to do next. Less often gives more frames in big cities. Where a city is too big for that, thinking gets half of the time, and its people think less often."];
+    tn.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; tn.textColor = NSColor.secondaryLabelColor; tn.preferredMaxLayoutWidth = 320;
+    NSStackView *thinking = [NSStackView stackViewWithViews:@[think, tn]]; thinking.orientation = NSUserInterfaceLayoutOrientationVertical; thinking.alignment = NSLayoutAttributeLeading; thinking.spacing = 4;
     NSStackView *all = [NSStackView stackViewWithViews:@[setting(trackpad_box, @"Slide two fingers to move the map, pinch to zoom and twist to turn. Hold Option while sliding to tilt."),
-        setting(battery_box, @"Uses less power and keeps the Mac cooler. While the map moves, the game still runs at 60. Unchecked, it always runs at 60.")]];
+        setting(battery_box, @"Uses less power and keeps the Mac cooler. While the map moves, the game still runs at 60. Unchecked, it always runs at 60."), thinking]];
     all.orientation = NSUserInterfaceLayoutOrientationVertical; all.alignment = NSLayoutAttributeLeading; all.spacing = 16; all.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
     settings = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 160) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     settings.title = @"Settings"; settings.releasedWhenClosed = NO; settings.contentView = all; [settings setContentSize:all.fittingSize]; [settings center];
@@ -172,6 +188,7 @@ static void make_settings(id target) {
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { closing = 1; return NSTerminateCancel; }
 - (void)switchTrackpad:(id)s { [NSUserDefaults.standardUserDefaults setBool:trackpad() forKey:NO_TRACKPAD]; settings_state(); }
 - (void)switchBattery30:(id)s { [NSUserDefaults.standardUserDefaults setBool:!battery30() forKey:BATTERY30]; settings_state(); }
+- (void)switchThinkRate:(NSPopUpButton *)s { think_rate = THINK_RATES[s.indexOfSelectedItem]; [NSUserDefaults.standardUserDefaults setInteger:think_rate forKey:THINK_RATE]; settings_state(); }
 - (void)showSettings:(id)s { make_settings(self); settings_state(); [settings makeKeyAndOrderFront:nil]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)i { if (i.action == @selector(switchTrackpad:)) i.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; return YES; }
 @end
@@ -329,7 +346,7 @@ int main(int argc, char **argv) {
     realpath(".", port_root);
     setvbuf(stdout, 0, _IOLBF, 0); logf_ = fopen(getenv("PORT_LOG") ?: "work/port/port.log", "w");     // PORT_LOG: tests beside a game being played
     @autoreleasepool {
-        port_seconds(); [NSUserDefaults.standardUserDefaults registerDefaults:@{ BATTERY30: @YES }];
+        port_seconds(); [NSUserDefaults.standardUserDefaults registerDefaults:@{ BATTERY30: @YES, THINK_RATE: @30 }];
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
         [NSApp finishLaunching];

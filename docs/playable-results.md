@@ -162,6 +162,10 @@ Measured with `tools/measure.py` in Caralis and the main menu, hidden window of 
 
 **Not checked:** a real power cable (only pretended; the reading comes from the system), how smooth 30 and 60 look on the 120 Hz screen, opening the Settings window by hand, Low Power Mode.
 
+## Thinking paced by the clock
+
+Added 12 December 2026, stage 2 of [the 60 fps plan](plan-60fps-big-city.md). The game lets its people and buildings decide what to do next on a wheel of 101 buckets, one bucket a frame, so the more frames, the more thinking: twice as much at 60 frames as at 30. The port now turns the wheel by the clock, 30 buckets a second, as the original did at 30 frames a second, whatever the frame rate. "People think as the game did at" 20, 30 or 60 frames a second in the Settings window changes that; 30 is the default. Thinking gets at most half of the game's thread, and a fifth while the map moves. A city too big for that, such as Roma et Nero, thinks less often instead of drawing fewer frames. Each unit still thinks through the game's own functions, in the game's own order. The code is `port/pulses.c`; results and checks are in the plan.
+
 ## Tools for finding faults
 
 - `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup`, `trackpad`, `battery 1` or `0` (pretend to be on battery), `battery30` (the setting) and `settings` (writes a picture of the Settings window to `work/port/settings.png`); see `port/main.m`. `TRACE=trackpad` logs what the camera does. `TRACKPAD`, `BATTERY30` and `ON_BATTERY` set to `0` or `1` overrule the settings and the power cable.
@@ -174,7 +178,9 @@ Measured with `tools/measure.py` in Caralis and the main menu, hidden window of 
 - `SKELETONS_PER_THREAD=<n>` (default 150) sets how many models a thread gets when sampling ahead; `TRACE=controls` counts Granny control calls on models sampled ahead that are still waiting for their turn; `SKELETONS_AUDIT=<n>` compares all writable guest memory before and after the nth batch; `SKELETONS_FILL=1` (with `check`) fills our poses with a pattern before sampling.
 - `SKELETONS_REUSE=0` samples every skeleton every frame. By default, where skeletons are sampled ahead (and in check mode), a model whose sample would have exactly the inputs of its last one keeps that sample's bones, which while the game is paused is nearly every model. `SKELETONS=check` compares every sample that would be kept with the game's own, bit for bit. See [plan A](plan-a-skeletons-on-all-cores.md).
 - `FAST=0` runs the game's own versions of the functions that `port/fast.c` does faster (so far its case-blind string hash, 0x479110); `FAST=check` runs both every time and logs any difference.
+- `PULSES=frames` lets the game turn its own wheel, a bucket a frame; `PULSES=check` does that and follows it with our model of the wheel, unit by unit, logging any difference. The default is our runner by the clock. `THINK_RATE=<n>` sets its buckets a second over the Settings window's choice; `THINK_SHARE` (0.5) and `THINK_SHARE_MOVING` (0.2) the most of the game's thread that thinking takes. Every `PULSES_EVERY` frames (3,600) the log gets buckets a second, the thinking's time and how often the share stopped it.
 - `TRACE=pulses` logs, every `PULSES_EVERY` frames (600), what the simulation thinks per frame: units by class with their time, route searches started and the path finders' steps (`port/pulses.c`).
+- `SHOT` also takes seconds since the start: `SHOT=100s,200s` writes `work/port/shot-t0100.bmp` and `shot-t0200.bmp`, so runs at different frame rates can be compared at the same game time. The log gives each shot's frame and time.
 - `python3 tools/measure.py` measures processor, energy, graphics time, memory and wake-ups in phases of a run, and how long loading took (see its first lines).
 - `HEAPCHECK=1 port/run.sh` reports memory that is used after it was freed, or freed twice.
 - `work/venv/bin/python tools/difftest_fast.py --pe work/lift/C4l.exe --gen work/lift/gen2 --cases 25 --seed 4 <address> ...` compares functions with the original machine code.

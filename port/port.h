@@ -38,7 +38,9 @@ void port_parallel_on(size_t n, int threads, void (*job)(void *ctx, size_t i), v
 // skeletons.c: Granny sampled on several threads (plan A steps 3 and 4)
 void port_skeletons_init(void); void port_skeletons_report(const char *when);
 int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 sample ahead, 2 check, 3 step 3's resample check
-void port_pulses_init(void);                  // pulses.c: TRACE=pulses counts the simulation's thinking each frame
+void port_pulses_init(void);                  // pulses.c: the simulation's thinking paced by the clock; TRACE=pulses counts it
+int port_think_rate(void);                     // main.m: the Settings window's thinking rate (THINK_RATE overrules it)
+extern uint32_t port_moved_at;                // d3d9.c: the last frame at which the camera moved
 int port_skeletons_sample(const uint32_t args[6]);      // before each sample the game makes (animtables.c's hook): 1 if made ahead
 void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes itself
 uint32_t port_skeletons_scratch(void);        // inside a job: this slot's own scratch pose
