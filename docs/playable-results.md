@@ -136,7 +136,7 @@ The gestures are in `port/trackpad.c`. They move the game's own camera, so its l
 
 After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/patch_runtime.py`, repeat steps 3 and 4. Both sides must agree on where registers are kept.
 
-`make -f port/Makefile THREADS=1` builds a second program, `work/port/caesar4-mt`, in which each thread has its own registers. Steps 3 and 4 must first be compiled into `mt` folders with `-DRECOMP_THREADS`. Run it with `BIN=work/port/caesar4-mt port/run.sh`. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md).
+`make -f port/Makefile THREADS=1` builds a second program, `work/port/caesar4-mt`, in which each thread has its own registers. Steps 3 and 4 must first be compiled into `mt` folders with `-DRECOMP_THREADS`. Run it with `BIN=work/port/caesar4-mt port/run.sh`. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md). Since 12 December 2026 `port/play.sh` plays this program, so rebuild it with `make -f port/Makefile THREADS=1` after a change; `BIN=work/port/caesar4 port/play.sh` plays the one-thread build.
 
 ## Frame limit
 
