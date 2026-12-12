@@ -13,7 +13,7 @@ extern const port_dll_t port_dlls[];          // the translated DLLs (work/port/
 uint32_t port_export(const char *name);       // a translated DLL's function, or 0
 uint32_t port_proc_address(uint32_t base, uint32_t name);
 
-extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[];
+extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[];
 
 // strings: a guest UTF-16 string as UTF-8 in this thread's scratch, and back into a guest buffer
 char *port_utf8(uint32_t wide, char *out, size_t n);
@@ -28,4 +28,4 @@ void port_log(const char *fmt, ...); double port_seconds(void);
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock
-void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void);
+void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void), port_animtables_init(void), port_animtables_report(const char *when), port_count_frame(void);

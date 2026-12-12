@@ -7,7 +7,7 @@ void *Direct3DCreate9(uint32_t sdk);
 int32_t mtld3d_set_lock_memory_source(void *(*reserve)(void *, size_t, size_t), void *user);
 void *port_view(uint32_t hwnd);
 void port_frame(void *device); double port_refresh(void);
-uint32_t port_frames;
+uint32_t port_frames, port_draws;     // draws: counted for TRACE=counts
 static uint32_t wrap(void *host, int kind);
 static void *host_of(uint32_t g) { return g ? *(void **)hle_ptr(g + 8) : NULL; }
 static void *this_host(void) { return host_of(A32(0)); }
@@ -138,6 +138,7 @@ static void shoot(void *dev, uint32_t frame) {
     if (cp) ((uint32_t (*)(void *))VT(cp, 2))(cp); ((uint32_t (*)(void *))VT(bb, 2))(bb);
 }
 void port_frame(void *dev) {
+    port_count_frame();
     static const char *e = (const char *)1; if (e == (const char *)1) e = getenv("SHOT");
     for (const char *p = e; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) if ((uint32_t)atoi(p) == port_frames) shoot(dev, port_frames);
     if (port_frames == 1) port_log("first frame presented"); else if (port_trace("frames") && port_frames % 60 == 0) { static uint64_t was; uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (!was) was = t; static uint64_t cpu; uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); port_log("frame %u: %.2f s since the last line, %.2f s of it busy", port_frames, (double)(t - was) / 1e9, (double)(c - cpu) / 1e9); was = t; cpu = c; }

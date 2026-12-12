@@ -1,0 +1,112 @@
+# Plan: using all the cores and the graphics chip
+
+Proposed 11 December 2026. Nothing here has started. Each stage starts only when its own plan is agreed. This is steps 4 and 5 of "What is left" in [playable-results.md](playable-results.md).
+
+## What the measurements and the code say
+
+In Caralis at 60 frames a second, one core does nearly all the work. The graphics chip is 15 to 30% busy, and the other 15 cores of this Mac are almost idle. The main thread's time goes to:
+
+| Part | Share | What it is |
+|---|---|---|
+| Working out what to draw | 33% | A walk over the scene: visibility tests, level of detail, building a sorted list of things to draw. Spread over about 160 small functions. Models are walked bone by bone, buildings included |
+| Drawing that list | 32% | 14 points in D3DX effects (mostly `CommitChanges` and `BeginPass` for every item), about 8 in setting effect values, 6 in Direct3D calls |
+| People and their decisions | 13% | The city simulation |
+| Skeletons | 12% | Granny works out bone positions; 7 points are one Granny call per model |
+| Bounds and sorting | 7% | Updating bounding boxes of moved things, sorting the list |
+| Animation detail tables | 4% | Granny computes a table the first time an animation plays on a model; this is also most of loading |
+
+Facts that shape the plan:
+
+- **The graphics chip already does the skinning.** The processor only works out bone positions. Moving those to the graphics chip would mean rewriting Granny's closed format in Metal, and the game needs them back on the processor (aiming, falling, carried goods). So skeletons go to more cores, not to the graphics chip.
+- **Loading is mostly computing animation detail tables, not reading files.** The tables depend only on the game's data, so they can be computed once and kept on disk.
+- **The engine hands over a sorted list of things to draw.** It lies in memory that our own code can read, so a new walk or a new renderer can be checked item by item against the original.
+- **Translated code can only run one thread at a time.** Its registers and floating-point state are single global variables. Each part has to become our own code first, or the translated code has to learn to run on several threads.
+- **The game has a loading thread that it never uses** (`TDataLoadingThread`). It is a hint that the engine was meant to load in the background.
+
+## Rules, agreed with you
+
+- Split each big job into many small pieces that any core can take. Don't give each part of the game its own core.
+- The result is the same on any number of cores: each piece writes to its own place, and the pieces are joined in a fixed order. Saves stay compatible and tests keep comparing.
+- Adapt to the Mac it runs on, never to a fixed number of cores. The system chooses how many cores to use, and uses fewer when other apps are busy. Cut work into several times more pieces than there are cores, so fast cores take more.
+- Keep small jobs on one core, because waking cores costs energy.
+- Use fewer cores in Low Power Mode or when the Mac is hot; loading may use all of them because it is short. Maybe an option "Cores: automatic / fewer on battery" in the Settings window.
+- Measure energy at the same frame rate, not only frames. More cores must not mean more watts overall.
+
+## Stages
+
+Times are rough guesses of working time, not promises.
+
+| Stage | What you will notice | What changes | Risk | Time |
+|---|---|---|---|---|
+| 1. Measure, and keep the animation tables | Cities load faster from the second time; fewer short stalls when new animations appear | Counters per frame, a loading profile; then the detail tables are saved to disk and read back | Low: tables must come back identical; deleting the file undoes it | 1 day |
+| 2. Translated code on several threads | Nothing yet | Registers and floating-point state per thread, everything retranslated; a pool of workers for self-contained translated work | Medium: could cost speed on one thread, and errors would be hard to find. Kept behind a build switch | 3 to 5 days |
+| 3. Loading and skeletons on all cores | Faster loading the first time; bigger cities stay smooth | Files unpacked in parallel; bone positions of all models worked out in parallel, the rest of each model's update in the old order | Medium | 2 to 3 days |
+| 4. Our own walk of the scene, then split | Less power at 60, smooth big cities | The 33% rewritten as our own code, producing the same list (compared every frame); then split by map region | High: about 160 functions; the list must match item for item | 1 to 2 weeks |
+| 5. Our own renderer: decide then | Less power, more room on the graphics chip | Draws the list with Metal directly: real instancing, one block of values per frame instead of one per item | High; the decision is yours, after stage 4 is measured | Several weeks |
+| 6. Direct3D calls on their own thread | Little; about 6% | Our Direct3D layer queues calls for a second thread, like Wine does | Medium for a small gain | 2 to 3 days |
+| 7. People on another core | At most about 15% more frames in Caralis | The simulation runs for the next frame while this one is drawn; drawing needs its own copy of people's poses | High; last, or never | 1 week or more |
+
+Changes against the order you agreed with the other session:
+
+- Stage 1 comes first. It removes work instead of spreading it, needs no threads, and gives the measurements the later stages need.
+- The Direct3D thread moves from third to sixth place. mtld3d already does its encoding on threads of its own, and our layer is only about 6%.
+
+Each stage is measured the same way before and after: processor time, energy and graphics time in Caralis at 60, still and moving, plus loading time. Pictures and saves have to stay the same.
+
+## Not planned
+
+- **Bone positions on the graphics chip.** See above.
+- **A 64-bit version of the game's code.** The port already runs as 64-bit arm64 code. Guest memory costs one instruction per access, and 32-bit pointers keep data small. The real costs are imitating the old processor, which stages 4 and 5 address.
+
+## Stage 1: done, 12 December 2026
+
+**Priority after stage 1 (your call, 12 December):** processor and graphics use during play come first, loading second. So the loading part of stage 3 (unpacking files in parallel) waits until the play work is done. Proposed next: build mtld3d with its production settings, profile a big city in play, cut the work done for every frame (draws, effect overhead, the walk of the scene), then spread what is left over the cores.
+
+### Measured
+
+With `TRACE=counts` (hooks in `port/animtables.c`, draws counted in our Direct3D layer), Caralis at 60 frames a second:
+
+| What | Result |
+|---|---|
+| Loading Caralis without the cache | 11.9 s from the click to the city being ready (3 runs: 11.85 to 11.97) |
+| Animation tables during loading | 70 tables, 4.6 s: 39% of loading |
+| Animation tables during play | 21 or 22 more in the first 40 seconds, about 44 ms each: each one is a stutter of about 3 frames |
+| The rest of loading, from a profile | unpacking compressed Granny files about 24%, converting meshes about 22%, the rest about 30% |
+| Draws a frame | about 2,080 |
+| Skeletons a frame | 170 to 280 |
+
+The profile of loading is `work/port/measure/load1.sample`. The profiler slowed that run, so its shares are approximate.
+
+### The cache
+
+`port/animtables.c` keeps every table Granny works out in `work/port/cache/animation-tables.bin` and gives it back the next time.
+
+- **What a table depends on.** The animation, the model, the mesh and its bones, and the table as it stood before (Granny builds each table up over all the models that use the animation). Objects are known by the Granny file they came from (its checksum and size) and their place in that file's lists. Names alone aren't enough: many models are called "grannyrootbone" with a mesh "Object01".
+- **Where objects live.** All the game's Granny files are older than its granny2.dll, so Granny converts their contents into new memory when the game asks for them. The cache notes each object there (GetFileInfo) and forgets them when the file is freed. Anything it can't place, Granny works out as before.
+- **The file.** It is appended to, one record per table, each with its own check; a torn last record is dropped. 95 tables for Caralis take 13 KB. Deleting the file undoes everything.
+- **Switches.** `ANIMTABLES=0` turns the cache off. `ANIMTABLES=check` works every table out anyway and compares it with the kept one.
+
+| Caralis | Cache off | Cache on |
+|---|---|---|
+| Loading | 11.9 s | 7.2 s (3 runs: 7.10 to 7.27) |
+| Tables worked out during loading | 70 | 0 |
+| Tables worked out in the first 40 s of play | 21 or 22 | 0 to 2 (new ones, then kept) |
+
+### Checks
+
+- **Identical tables.** Two runs with `ANIMTABLES=check`: 83 and 92 tables worked out by Granny, all identical to the kept ones, number for number.
+- **Every object placed.** No table in those runs involved an object the cache couldn't place.
+- **Pictures.** Two runs with the cache off already differ in about 0.6% of the pixels, because the game runs on real time and walkers end up in slightly different places. Cache on against off differed in about 1%, and the pictures show the same city, money, population and date. So pictures can't prove "identical" here; the table check does.
+
+### Not checked
+
+- Other cities than Caralis. Any city can be checked with `ANIMTABLES=check`.
+- Saved games. Like the pictures, they aren't the same between two runs, for the same reason.
+
+## Open questions
+
+- How many effect passes a frame has, and how often the instanced path is used.
+- Which big city to profile. Cities to download: HeavenGames, Caesar IV downloads, category "cities".
+- Whether any scene node can be reached twice, which would make splitting the walk harder.
+- Whether mtld3d can hand out its Metal buffers and textures. If not, our own renderer would need its own copies, or would have to draw through mtld3d with fewer calls.
+- How much speed per-thread registers cost. Stage 2 measures it before going on.

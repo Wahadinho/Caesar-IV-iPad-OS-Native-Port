@@ -25,11 +25,13 @@ void port_log(const char *f, ...) {
     size_t n = strlen(b); while (n && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
     fprintf(stderr, "[port] %s\n", b); if (logf_) fprintf(logf_, "%s\n", b), fflush(logf_);
 }
-int port_trace(const char *t) {
-    static const char *e = (const char *)1; if (e == (const char *)1) e = getenv("TRACE");
-    if (!e) return 0; if (!strcmp(e, "all")) return 1;
-    for (const char *p = e; (p = strstr(p, t)); p++) if ((p == e || p[-1] == ',') && (!p[strlen(t)] || p[strlen(t)] == ',')) return 1;
-    return 0;
+int port_trace(const char *t) {                // the names are string constants, so each is looked up once: some are asked at every Direct3D call
+    static const char *e = (const char *)1, *asked[64]; static int answer[64], n; int k = __atomic_load_n(&n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < k; i++) if (asked[i] == t) return answer[i];
+    if (e == (const char *)1) e = getenv("TRACE");
+    int r = 0; if (e && !strcmp(e, "all")) r = 1; else if (e) for (const char *p = e; (p = strstr(p, t)); p++) if ((p == e || p[-1] == ',') && (!p[strlen(t)] || p[strlen(t)] == ',')) { r = 1; break; }
+    if (pthread_main_np() && k < 64) asked[k] = t, answer[k] = r, __atomic_store_n(&n, k + 1, __ATOMIC_RELEASE);
+    return r;
 }
 void port_backtrace(void) {                    // lifted functions keep their names, so the host's stack is the guest's
     void *f[400]; int n = backtrace(f, 400), shown = 0; char **s = backtrace_symbols(f, n);
@@ -332,7 +334,7 @@ int main(int argc, char **argv) {
     hle_mem_init(); win32hle_trace = port_trace("calls");
     NSScreen *scr = NSScreen.mainScreen; port_screen_w = (int)(scr.frame.size.width * scr.backingScaleFactor), port_screen_h = (int)(scr.frame.size.height * scr.backingScaleFactor); if (port_screen_w < 800) port_screen_w = 1280, port_screen_h = 800;
     const char *sz = getenv("SIZE"); if (sz) sscanf(sz, "%dx%d", &port_screen_w, &port_screen_h);
-    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput, port_trackpad }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
+    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput, port_trackpad, port_animtables }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
     for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) win32hle_register(ours[i]);
     for (size_t i = 0; i < sizeof theirs / sizeof *theirs; i++) win32hle_register(theirs[i]);
     port_d3d_init(); port_xml_init(); port_script_init(); hle_dsound_register_com(); eh32_standalone_init();
@@ -340,7 +342,7 @@ int main(int argc, char **argv) {
     char cwd[1024]; realpath("original/game", cwd); char args[500] = "\"C:\\game\\CaesarIV.exe\""; for (int i = 1; i < argc; i++) strlcat(args, " ", sizeof args), strlcat(args, argv[i], sizeof args);
     hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
     mach_enter();
-    load_dlls(); load_game("work/lift/C4l.exe"); port_trackpad_init(); chdir(cwd);
+    load_dlls(); load_game("work/lift/C4l.exe"); port_trackpad_init(); port_animtables_init(); chdir(cwd);
     hle_call_guest(0x6AC89F, 0, NULL);            // the game's C runtime start, which calls WinMain
     port_log("the entry point returned"); return 0;
 }

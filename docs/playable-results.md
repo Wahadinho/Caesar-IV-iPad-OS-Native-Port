@@ -136,9 +136,35 @@ The gestures are in `port/trackpad.c`. They move the game's own camera, so its l
 
 After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/patch_runtime.py`, repeat steps 3 and 4. Both sides must agree on where registers are kept.
 
+## Frame limit
+
+Added 11 December 2026, step 1 of "What is left". The game draws at most 60 frames a second, or 30 on battery when "30 frames a second on battery" is checked in the Settings window (Command-comma). It is checked unless the player unchecks it. While the camera moves the limit is 60 on battery too, so moving the map stays smooth, and it goes back to 30 a third of a second after the camera stops. Unplugging or plugging in is noticed within a second. Before, the limit was the display's rate, 120 on this Mac.
+
+The limit is `pace()` in `port/d3d9.c`; the Settings window and the power source are in `port/main.m`. mtld3d can limit frames too, but only when the device is made, so it couldn't follow the cable.
+
+Measured with `tools/measure.py` in Caralis and the main menu, hidden window of 1280x800. Each cell is frames a second, processor (100% = one core), processor power, graphics busy:
+
+| Scene | Before (display's rate) | Mains power (60) | Battery (30) |
+|---|---|---|---|
+| Main menu | 123, 7%, 0.19 W, 39% | 60, 5%, 0.09 W, 3% | 30, 5%, 0.10 W, 1% |
+| Caralis, camera still | 60, 117%, 5.4 W, 29% | 60, 112%, 5.6 W, 30% | 30, 64%, 2.9 W, 10% |
+| Caralis, map moving | 88, 117%, 5.4 W, 31% | 60, 79%, 3.9 W, 21% | 60, 83%, 4.0 W, 16% |
+| Loading Caralis | 12.1 s | 11.9 s | 12.2 s |
+
+- In Caralis on mains power nothing changes, because it already ran at about 60. The gain there has to come from less work per frame.
+- The moving view scrolled towards the map's edge, which costs less to draw, so it ran at 88 before.
+- Loading presents only about 13 frames, so the limit doesn't slow it.
+- Game time keeps its speed: at fastest speed, Caralis went from September to November in about a minute at 60 and at 30 frames, and the treasury fell by about the same.
+- Checks: pretending to unplug drops to 30 within a second and plugging in goes back to 60; unchecked, it stays at 60 on battery; unchecking is remembered; a picture of the Settings window shows both options.
+- The graphics figure for the menu at 123 frames varies between runs (39 to 55%).
+
+**Not checked:** a real power cable (only pretended; the reading comes from the system), how smooth 30 and 60 look on the 120 Hz screen, opening the Settings window by hand, Low Power Mode.
+
 ## Tools for finding faults
 
 - `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup`, `trackpad`, `battery 1` or `0` (pretend to be on battery), `battery30` (the setting) and `settings` (writes a picture of the Settings window to `work/port/settings.png`); see `port/main.m`. `TRACE=trackpad` logs what the camera does. `TRACKPAD`, `BATTERY30` and `ON_BATTERY` set to `0` or `1` overrule the settings and the power cable.
+- `TRACE=counts` logs draws and skeletons per frame, and the time spent working out animation tables (`port/animtables.c`).
+- `ANIMTABLES=0` turns off the animation table cache (`work/port/cache/animation-tables.bin`); `ANIMTABLES=check` works every table out anyway and compares it with the kept one. Deleting the file empties the cache.
 - `PORT_LOG=<file>` keeps a test's log apart, so it doesn't overwrite the log of a game being played at the same time.
 - `python3 tools/measure.py` measures processor, energy, graphics time, memory and wake-ups in phases of a run, and how long loading took (see its first lines).
 - `HEAPCHECK=1 port/run.sh` reports memory that is used after it was freed, or freed twice.
@@ -180,9 +206,11 @@ Where the main thread's time goes in Caralis:
 
 Agreed on 11 December 2026: **each step gets its own plan, and work starts once that plan is agreed.** The frame limit comes first.
 
-1. **Frame limit:** 60, or 30 on battery.
-2. **Less processor work per frame.** Matters most in big cities.
+1. **Frame limit: done**, see "Frame limit".
+2. **Less processor work per frame.** Matters most in big cities. One small part: build mtld3d with its `production` profile for playing (`PROD=1`). The `release` build the port uses keeps its debug checks, one of which shows in the Caralis profile. Keep the checked build for tests.
 3. **Fewer wake-ups.** Real waits instead of short sleeps, in our own copies of the runtime files.
+**Steps 4 and 5 now have a joint plan: [cores-and-gpu-plan.md](cores-and-gpu-plan.md).** It found that the graphics chip already does the skinning. Its stage 1 is done: animation tables are kept on disk, so Caralis loads in 7.2 s instead of 11.9 s, without the short stutters when new animations appear. Decided on 12 December: processor and graphics use during play come before loading time.
+
 4. **Our own Metal renderer: undecided.** Measure again after steps 1 to 3. Then, if agreed, a trial with the skeletons only (12%), comparing processor time, energy and graphics time at the same frame limit. To check first: who uses the bone positions, whether models can be animated separately, and whether the graphics chip already does part of it.
 5. **Use all processor cores**, for shorter loading and smooth big cities without more power overall. Translated code can only run one thread at a time, so each part has to be rewritten first. In this order:
    1. Loading a city, if models can be unpacked separately. Whether this comes before steps 2 to 4 is open.
@@ -190,7 +218,7 @@ Agreed on 11 December 2026: **each step gets its own plan, and work starts once 
    3. Working out what to draw.
    4. Sending it to be drawn, which needs our own renderer.
    5. People and their decisions: last or never, because it could change how a city develops.
-6. **A settings window** for the port's own options: trackpad controls, speeds and directions, the key for tilting, the frame limit. Open: a Mac window, or the game's own Settings screen.
+6. **A settings window** for the port's own options. A Mac Settings window (Command-comma) exists, with the trackpad controls and 30 frames on battery. Still open: speeds and directions, the key for tilting, cores, and whether the game's own Settings screen should hold them instead.
 7. **Open checks:** the items under "Not checked" and "Known gaps", and the trackpad by hand.
 
 Two ideas, not decided: a tutorial of the game's rules, and more cheat codes.
