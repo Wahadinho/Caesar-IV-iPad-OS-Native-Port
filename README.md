@@ -49,4 +49,4 @@ Copy the installed game folder to `original/game`. Then follow [Build from scrat
 
 This project is not affiliated with or endorsed by the developers or publishers of Caesar IV. Caesar IV and related names are trademarks of their owners. No part of the game is included or distributed here; you need a legally obtained copy.
 
-The code and documents in this repository are under the MIT licence (see [LICENSE](LICENSE)). The projects in `third_party/` keep their own licences.
+The code and documents in this repository are under the MIT licence (see [LICENSE](LICENSE)). The projects in `third_party/` keep their own licences. The licence does not cover Caesar IV or any part of it.
