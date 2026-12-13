@@ -12,6 +12,13 @@
 // bucket may be split over frames, and thinking takes at most THINK_SHARE of the main thread (0.5; 0.2 while the
 // camera moves, THINK_SHARE_MOVING): where a city thinks more than that, its people think less often, as they did on
 // a slow PC. Each unit thinks exactly as in the game's loop, through the game's own functions; only the timing changes.
+// A floor keeps the city from falling behind: once the current bucket began more than THINK_LAG of game time ago (half a
+// second), our runner finishes it in that frame whatever its share, as the game's own loop does. A walker then thinks
+// at least every 5 game seconds, or every 10 frames when frames are longer than that. Without it, Roma et Nero at Fast
+// thought every 5 to 12 s, burned and lost half its people in a few game months: at Fast more happens per bucket, so a
+// bucket costs more, the wheel slows, and each bucket covers more game time again. At Normal it thinks every 3 game seconds
+// and the floor stays out of the way. Game time is the scene's own (0x5CE300 adds each frame's, scaled by the speed, and
+// nothing while paused).
 // PULSES=frames: the game's own loop, one bucket a frame. PULSES=check: the game's own loop, with our model of the
 // wheel following it unit by unit, as our runner would go through it.
 //
@@ -24,6 +31,7 @@ extern uint32_t port_frames;                    // d3d9.c: frames presented
 
 enum {
     PULSER = 0x0099BF14, BUCKET = 0x00563D60, RESCHEDULE = 0x00563C30,  // TPulser's table, its slot 1 "run one bucket", and "put back on the wheel"
+    SCENE_UPDATE = 0x00827C70, SCENE_TIME = 0x100,                      // TGameScene's slot 12, and its game time in seconds (a double)
     P_TICK = 0x10, P_WHEEL = 0x14, P_BUCKETS = 0x1C, P_INDEX = 0x28, P_CURRENT = 0x2C, P_DROP = 0x30, P_SPREAD = 0x31,
     RDATA = 0x996000, RDATA_END = 0xB36000, DATA_END = 0xD2B000,
     MOST = 1 << 13,
@@ -32,7 +40,7 @@ static const uint32_t SEARCH_START[] = { 0x743D10, 0x744430, 0x744EF0, 0x746AA0,
 enum { FINDER_STEP = 0x6EF920 };               // the path finders' slot 12
 enum { FRAMES, CLOCK, CHECK };
 static int mode = CLOCK, tracing, every;
-static double rate = 30, share = 0.5, share_moving = 0.2;
+static double rate = 30, share = 0.5, share_moving = 0.2, lag = 0.5;
 
 typedef struct { uint32_t vt, slot, orig; char name[48]; uint64_t calls, ns, w_calls, w_ns; } hook_t;
 static hook_t hooks[MOST]; static int nhooks;
@@ -112,10 +120,11 @@ static void slot16(void) { through(16); }
 typedef struct {
     uint32_t pulser, wheel; uint64_t calls, units, ns, w_calls, w_units, w_ns;
     double credit, charged; uint64_t last_call;  // our runner's, per pulser: buckets owed, how much of the current bucket has been paid, when it last ran
+    double began;                               // the game time at which its current bucket began
 } pulser_t;
 static pulser_t pulsers[16]; static int npulsers;
 static uint32_t win_from, frame_of; static uint64_t win_t0, frame_ns, win_frames_busy, win_most_ns;
-static uint64_t r_frames, r_limited, r_mid; static double r_dropped;      // r_mid: frames that ended partway through a bucket     // the runner, this window
+static uint64_t r_frames, r_limited, r_mid, r_forced; static double r_dropped, r_game, r_last_t;  // r_mid: frames that ended partway through a bucket; r_forced: buckets finished to keep up with game time; all this window
 static void report(void);
 static void close_frame(void) {
     if (frame_ns > win_most_ns) win_most_ns = frame_ns;
@@ -134,6 +143,11 @@ static pulser_t *pulser_of(uint32_t p) {          // each city loaded makes a ne
     if (q == &pulsers[0] && npulsers == 16) for (int i = 1; i < 16; i++) if (pulsers[i].last_call < q->last_call) q = &pulsers[i];
     memset(q, 0, sizeof *q); q->pulser = p; return q;
 }
+
+// ---- the game's clock: the scene, noted at its update, keeps the game time
+static uint32_t scene;
+static void scene_update(void) { scene = g_ecx; recomp_lookup(SCENE_UPDATE)(); }
+static double game_time(void) { double t = 0; if (scene) memcpy(&t, hle_ptr(scene + SCENE_TIME), sizeof t); return t; }
 
 // ---- our runner: the game's loop, one unit at a time
 static uint32_t bucket_of(uint32_t p) { return MEM32(p + P_BUCKETS) + MEM32(p + P_INDEX) * 16; }
@@ -177,15 +191,21 @@ static void run(uint32_t p) {
     uint64_t budget = outside < 0 ? 4000000 : (uint64_t)(s / (1 - s) * outside);
     if (budget < 1000000) budget = 1000000;
     uint32_t keep[4] = { g_ebx, g_esi, g_edi, g_ebp }, units = 0, buckets = 0, at = 0; int cut = 0;
-    while (q->credit > 0) {
+    double t = game_time();
+    if (t >= r_last_t && t - r_last_t < 2) r_game += t - r_last_t;  // game time this window (not across a city load)
+    r_last_t = t;
+    if (q->began > t || !q->began) q->began = t;                 // a new city, or its first frame
+    int behind = t - q->began > lag;                             // finish this bucket now, as the game would
+    while (q->credit > 0 || behind) {
         uint32_t b = bucket_of(p), begin = MEM32(b + 4), n = begin ? (MEM32(b + 8) - begin) / 4 : 0;
         while (at < n && !MEM32(begin + at * 4)) at++;
         if (at >= n) {                          // done (or empty): the wheel moves on, and the bucket is paid in full
             end_bucket(p); at = 0; buckets++;
-            q->credit -= 1 - q->charged, q->charged = 0;
+            q->credit -= 1 - q->charged, q->charged = 0, q->began = t;
+            if (behind) { behind = 0, r_forced++; if (q->credit < 0) q->credit = 0; }
             continue;
         }
-        if (now() - t0 >= budget) { cut = 1; break; }
+        if (!behind && now() - t0 >= budget) { cut = 1; break; }
         uint32_t u = MEM32(begin + at * 4), e = begin + at * 4;
         if (q->charged + 1.0 / n < 1) q->credit -= 1.0 / n, q->charged += 1.0 / n;
         if (tracing) hook(MEM32(u), 1);
@@ -249,12 +269,14 @@ static void report(void) {
             q->pulser, q->wheel, q->w_calls / f, q->w_units / f, q->w_ns / 1e6 / f);
         q->w_calls = q->calls, q->w_units = q->units, q->w_ns = q->ns;
     }
+    double game = r_game;
     if (mode == CLOCK && r_frames)
-        port_log("pulses clock, frames %u-%u: %.1f buckets a second (the original at %.0f frames a second), a walker thinks every %.2f s; "
-            "thinking %.1f ms a frame of %.1f, %.0f units; %.0f%% of frames stopped by the share of the frame, %.0f%% ended partway through a bucket, %.1f buckets dropped",
-            win_from, port_frames, buckets / secs, buckets / secs, buckets ? 10 * secs / buckets : 0, ns / 1e6 / f, secs * 1e3 / f, units / f,
-            100.0 * r_limited / r_frames, 100.0 * r_mid / r_frames, r_dropped);
-    r_frames = r_limited = r_mid = 0, r_dropped = 0;
+        port_log("pulses clock, frames %u-%u: %.1f buckets a second (the original at %.0f frames a second), a walker thinks every %.2f s, %.2f s of game time; "
+            "thinking %.1f ms a frame of %.1f, %.0f units; %.0f%% of frames stopped by the share of the frame, %.0f%% ended partway through a bucket; "
+            "%llu buckets finished to keep up with game time; %.1f buckets dropped; %.2f s of game time a second",
+            win_from, port_frames, buckets / secs, buckets / secs, buckets ? 10 * secs / buckets : 0, buckets && game > 0 ? 10 * game / buckets : 0,
+            ns / 1e6 / f, secs * 1e3 / f, units / f, 100.0 * r_limited / r_frames, 100.0 * r_mid / r_frames, (unsigned long long)r_forced, r_dropped, game > 0 ? game / secs : 0);
+    r_frames = r_limited = r_mid = r_forced = 0, r_dropped = r_game = 0;
     if (tracing) {
         port_log("pulses frames %u-%u: a frame %.1f ms; thinking %.0f units in %.1f ms (the most in one frame %.1f ms, %llu frames with thinking).%s",
             win_from, port_frames, secs * 1e3 / f, units / f, ns / 1e6 / f, win_most_ns / 1e6, (unsigned long long)win_frames_busy, line);
@@ -279,7 +301,7 @@ static void report(void) {
     win_from = port_frames, win_t0 = now(), win_most_ns = 0, win_frames_busy = 0;
 }
 
-const win32hle_shim port_pulse_shims[] = { { "Game::bucket", bucket }, { "Game::slot1", slot1 }, { "Game::slot12", slot12 }, { "Game::slot16", slot16 }, { 0, 0 } };
+const win32hle_shim port_pulse_shims[] = { { "Game::bucket", bucket }, { "Game::scene", scene_update }, { "Game::slot1", slot1 }, { "Game::slot12", slot12 }, { "Game::slot16", slot16 }, { 0, 0 } };
 static uint32_t shim_of_slot(uint32_t slot) { return hle_resolve(slot == 1 ? "Game::slot1" : slot == 12 ? "Game::slot12" : "Game::slot16"); }
 static double env(const char *name, double dflt, double lo, double hi) {
     const char *e = getenv(name); double v = e ? atof(e) : dflt;
@@ -290,11 +312,17 @@ void port_pulses_init(void) {
     const char *m = getenv("PULSES");
     mode = m && !strcmp(m, "frames") ? FRAMES : m && !strcmp(m, "check") ? CHECK : CLOCK;
     tracing = port_trace("pulses");
+    lag = env("THINK_LAG", 0.5, 0.05, 60);
     rate = port_think_rate(), share = env("THINK_SHARE", 0.5, 0.05, 0.95), share_moving = env("THINK_SHARE_MOVING", 0.2, 0.05, 0.95);
     every = (int)env("PULSES_EVERY", tracing ? 600 : 3600, 1, 1e9);
     if (mode == FRAMES && !tracing) return;
     if (MEM32(PULSER + 4) != BUCKET) { port_log("pulses: TPulser's table is not where we know it; the game's own loop runs"); return; }
     MEM32(PULSER + 4) = hle_resolve("Game::bucket");
+    if (mode == CLOCK) {                        // the game scene's update, for the game's clock
+        int found = 0;
+        for (uint32_t a = RDATA; a < RDATA_END; a += 4) if (MEM32(a) == SCENE_UPDATE && is_slot(a, 12)) MEM32(a) = hle_resolve("Game::scene"), found++;
+        if (!found) port_log("pulses: no table holds the game scene's update; thinking keeps no floor in game time");
+    }
     if (mode == CLOCK) port_log("pulses: the clock paces thinking, %g buckets a second, within %g of the main thread (%g while the camera moves)", rate, share, share_moving);
     if (!tracing) return;
     int searches = 0, finders = 0;

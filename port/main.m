@@ -173,7 +173,7 @@ static void make_settings(id target) {
     think_menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     [think_menu addItemsWithTitles:@[@"20 frames a second", @"30 frames a second", @"60 frames a second"]]; think_menu.target = target; think_menu.action = @selector(switchThinkRate:);
     NSStackView *think = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"People think as the game did at"], think_menu]];
-    NSTextField *tn = [NSTextField wrappingLabelWithString:@"How often the city's people decide what to do next. Less often gives more frames in big cities. Where a city is too big for that, thinking gets half of the time, and its people think less often."];
+    NSTextField *tn = [NSTextField wrappingLabelWithString:@"How often the city's people decide what to do next. Less often gives more frames in big cities. Where a city is too big for that, thinking gets half of the time and its people think less often, but never less often than the game itself would."];
     tn.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; tn.textColor = NSColor.secondaryLabelColor; tn.preferredMaxLayoutWidth = 320;
     NSStackView *thinking = [NSStackView stackViewWithViews:@[think, tn]]; thinking.orientation = NSUserInterfaceLayoutOrientationVertical; thinking.alignment = NSLayoutAttributeLeading; thinking.spacing = 4;
     NSStackView *all = [NSStackView stackViewWithViews:@[setting(trackpad_box, @"Slide two fingers to move the map, pinch to zoom and twist to turn. Hold Option while sliding to tilt."),

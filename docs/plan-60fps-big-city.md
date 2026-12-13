@@ -227,16 +227,51 @@ Our runner (`port/pulses.c`) turns the game's wheel by the clock: 30 buckets a s
 | Roma et Nero, paused | 16.1 / 16.0 | 16.7 / 17.0 |
 | Roma et Nero, Slow | 9.0 / 9.0 | 8.0 / 7.9 |
 | Roma et Nero, Normal | 4.9 / 4.8 | 7.3 / 7.5 |
-| Roma et Nero, Fast | 8.3 (?) / 2.8 | 5.1 / 5.7 |
 | Caralis | 48.2 / 47.1 | 47.8 / 46.1 |
 
 - Power stayed at 5.1–5.8 W throughout, so at Normal a frame costs 0.74 J instead of 1.07 J.
 - At Normal, Roma et Nero thinks 2.9 buckets a second, within half the thread: a walker every 3.5 s, against 2.3 s today. Thinking takes 70–93 ms of a 137–185 ms frame.
 - At Slow the game's own loop thinks only 9 buckets a second; ours tries for 30 and uses its half of the thread, so people think more often than today and frames are a little fewer.
-- Round 1's Fast for the game's own loop (8.3) is out of line with round 2 (2.8) and with Normal; not yet explained. Before trusting the Fast row, measure it again with `TRACE=pulses`.
 - Caralis doesn't change: its frames are set by drawing (thinking is under 1 ms a frame).
+- A Fast row is left out: round 1's figure for the game's own loop came from a game paused by a fire message during the measurement. The tests now use a copy of the settings with every message set to play through (`work/port/user-bench`). Fast is below.
 
-**Not yet done:** the measurement with the map moving (step c is built: a fifth of the thread while the camera moves), the Fast check above, a longer `PULSES=check` run in Roma et Nero.
+**Moving the map** (Roma et Nero at Normal, a slide over the map, frames a second, round 1 / round 2):
+
+| | Game's own loop | Our runner |
+|---|---|---|
+| Still | 4.5 / 4.4 | 5.5 / 5.5 |
+| Moving | 4.9 / 2.6 | 12.7 / 10.1 |
+
+- While the map moves, thinking takes about 16 ms of a 72 ms frame. The rest of the frame is drawing.
+- Unlike the plan's wording for step c, the thinking skipped while the map moves is not made up afterwards. Its credit is capped at two buckets. Making it up would bring a burst of slow frames right after each slide, and a slide is too short for the city to notice.
+
+**The order checked longer:** `PULSES=check` in Roma et Nero, 1,800 buckets and 8,244,944 units in the game's own order, 0 differences.
+
+**Fast, and a floor in game time (13 December).** At Fast, the first version of our runner made Roma et Nero fall apart. More game time passes per second, so each bucket costs more. With thinking held to half the thread, the wheel slowed, each bucket covered more game time again, and people thought every 5 to 12 s. Fires spread before the prefects came, and every fire added point lights for the scene walk (BeaconPointLight bounds updates, 15% of the renderer late in the run), which made frames longer still. The city fell to 29,850 people by June. A profile late in the run: thinking 38% of the main thread, the renderer's scene walk 32%, drawing 19%.
+
+The fix is a floor in game time. Once the current bucket began more than half a second of game time ago (`THINK_LAG`), our runner finishes it in that frame, whatever its share, as the game's own loop does. The game time is the scene's own (TGameScene's update adds each frame's, scaled by the speed). At Normal in Roma et Nero a bucket spans about 0.3 game seconds, so the floor almost never acts (1 bucket in 300 frames). At Fast it acts on nearly every frame.
+
+Measured on frames counted from the port's own log, in turns, nothing else running (frames a second):
+
+| Roma et Nero | Normal | Fast, first minute | Fast, 1–2 min | Fast, 2–3 min |
+|---|---|---|---|---|
+| Game's own loop | 5.1 | 2.8 | 2.2 | 1.8 |
+| Our runner, no floor | 7.7 | 7.1 | 5.9 | 4.5 |
+| Our runner, with the floor | 7.7 / 7.8 | 3.0 / 2.9 | 2.3 / 2.3 | 1.8 / 1.8 |
+
+Roma et Nero at Fast for ten minutes, the same build (with the Lock memory fix, cd6c6d1), people in the city at the same real times:
+
+| Game date | Game's own loop | Our runner with the floor |
+|---|---|---|
+| January | 60,240 | 60,200 |
+| March | 58,420 | 57,020 |
+| May | 53,640 | 53,920 |
+| June | 47,040 | 50,300 |
+| July | 41,960 | 46,960 |
+
+- The game itself loses the city at Fast. At about 2 frames a second each frame covers a full second of game time (the game's limit per frame), so a walker thinks every 10 game seconds, against 0.8 at 30 frames, and the fires win. Our runner now does the same, no worse.
+- Fast in a city this big needs thinking on its own core (stage 6). Until then, Normal is the speed to play Roma et Nero at.
+- Measuring with `tools/measure.py`: its window for Normal started at frame 1,250 and ran into the switch to Fast at frame 1,400, which made Normal with the floor look like 5.9. The table counts from the frame lines instead.
 
 ### Stage 3. Less animation work, and rest when nothing moves
 
