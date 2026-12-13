@@ -40,6 +40,7 @@ void port_skeletons_init(void); void port_skeletons_report(const char *when);
 int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 sample ahead, 2 check, 3 step 3's resample check
 void port_pulses_init(void);                  // pulses.c: the simulation's thinking paced by the clock; TRACE=pulses counts it
 void port_draw_init(void);                    // draw.c: less work in sending the draw list (stage 4)
+void port_walk_init(void);                    // walk.c: our own walk of the scene (stage 5)
 int port_think_rate(void);                     // main.m: the Settings window's thinking rate (THINK_RATE overrules it)
 extern uint32_t port_moved_at;                // d3d9.c: the last frame at which the camera moved
 extern uint32_t port_scene_frame;             // pulses.c: the last frame at which the city's scene was updated (none in the menus)

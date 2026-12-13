@@ -334,6 +334,28 @@ Frame rates vary by about ±0.3 frames a second between runs, as much as a 2% ga
 
 After stage 5 the game thread draws in about 22 ms. At half the thread for the simulation that is 20 to 25 frames a second at Normal speed, on one busy core plus a little for workers. **This is where I would stop and measure before deciding on more.**
 
+### Stage 5 so far, 13 December 2026
+
+**A fresh profile** (the stage 4 build): a paused frame is 56 ms (17.9 frames a second): the walk of the scene 40%, sending 24%, bounds and the rest of preparing 12%, skeletons 11%. At Normal speed (7.5 frames a second, 133 ms): the walk 27 ms, bounds 8 ms, sending 15 ms, skeletons 8 ms.
+
+**How the walk works** (a helper's study of the translated code, read only): `Scene::Prepare` (0x5CEB70) runs the skeletons, then the bounds of the models that reported a change (0x5D0000), then a visitor (`DisplayListVisitor`) walks a loose quadtree of the top-level models, culls each node against every view (the main and the shadow camera), and makes a 64-byte item per visible geometry entry and view, put into buckets; at the end the buckets are sorted (0x65F200) and handed to the draw loop. Bounds already follow dirty flags. Nothing of the output is kept between frames. Every animated model marks its whole subtree changed in each update, also while paused.
+
+**Measured with `TRACE=walk`** (`port/walk.c`), Roma et Nero:
+
+| | Paused | Normal speed |
+|---|---|---|
+| Preparing a frame | 38 ms | 63 ms |
+| of which the walk | 22.7 ms | 35 ms |
+| skeletons, bounds, sort | 6.2, 6.8, 2.1 ms | 11.7, 11.8, 4.2 ms |
+| Objects visited, items handed over | 7,546, 11,962 | 9,800, 21,500 |
+| Items as in the frame before | 100%, at the same place | 81%, but only 7% at the same place |
+| Models whose bounds are redone | 1,351 | 2,500 |
+| Skeleton updates | 1,829 | 2,000 |
+
+98% of items lie under a skeletal model: the game makes even still buildings that way. So "buildings don't move" holds for what is drawn but not for the engine's flags: a fifth of the items change each frame at Normal speed, the order changes with them, and a quarter of the models are marked changed. Keeping results gains less than this plan assumed.
+
+**Where the walk's time goes.** Spread thin: 40% of the paused frame over dozens of functions, none over 3%. Culling (each node's box against each view, through five virtual calls to an SSE plane test) is the largest group, about 10% of the frame; lazy world matrices about 4.5%. So the gain must come from doing the walk natively, piece by piece, each piece checked by the paused frames' identical output; keeping results comes after, where it is safe.
+
 ### Stage 6. Simulation on its own core (plan B)
 
 - Needed for anything above about 25 frames at Normal speed. The simulation needs 0.5 to 0.7 of a core; it cannot stay on the drawing thread.
