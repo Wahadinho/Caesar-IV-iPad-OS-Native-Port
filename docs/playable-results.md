@@ -271,5 +271,9 @@ Agreed on 11 December 2026: **each step gets its own plan, and work starts once 
    5. People and their decisions: last or never, because it could change how a city develops.
 6. **A settings window** for the port's own options. A Mac Settings window (Command-comma) exists, with the trackpad controls and 30 frames on battery. Still open: speeds and directions, the key for tilting, cores, and whether the game's own Settings screen should hold them instead.
 7. **Open checks:** the items under "Not checked" and "Known gaps", and the trackpad by hand.
+8. **Near the end: the original game's own faults.** Agreed on 13 December 2026: fixes and speed-ups of the game's own code wait until the port is nearly done. Waiting so far:
+   1. A 40-minute run of Roma et Nero at Fast, to check that the game's memory stays level past the 36 minutes where it used to run out (see "The game's own memory runs out at Fast"; tested for 20 minutes).
+   2. A double free at 0x8898E7: a route goal's Process deletes its search at +0x10 without clearing it, and Activate deletes it again when a walk fails and +0x61 (search again) is set. Found in the code, not seen happening; map-edge goals have +0x61 cleared.
+   3. Map-edge searches: why so many people leave at Fast, and keeping the way out of each district instead of searching again for every person who leaves.
 
 Two ideas, not decided: a tutorial of the game's rules, and more cheat codes.
