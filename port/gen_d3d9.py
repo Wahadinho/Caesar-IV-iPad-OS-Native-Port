@@ -68,7 +68,7 @@ for kind, (file, rname, spec) in SPEC.items():
         n = len(args) + 1; c = f'(({rt} (*)({sig}))VT(self, {slot}))({", ".join(call)})'
         body = ' '.join(pre) + (f' {c}; uint32_t r = 0;' if res == 'v' else f' double d = {c}; uint32_t r = 0;' if res == 'f' else f' uint32_t r = {c};') + ' ' + ' '.join(post)
         tail = f'fp_push(d); RETV({n});' if res == 'f' else (f'port_draws++; ' if kind == 'dev' and name.startswith('Draw') else '') + f'CHECK("{kind}.{name}", r); RET(r, {n});' if rr == 'i32' else f'RET(r, {n});'
-        out.append(f'static void {fn}(void) {{ void *self = this_host(); {body} {tail} }}')
+        out.append(f'static void {fn}(void) {{ COUNTED(K_{kind}, {slot}); void *self = this_host(); {body} AFTER(K_{kind}, {slot}); {tail} }}')
     tables.append(f'static const win32hle_shim V_{kind}[] = {{ {", ".join(ent)}, {{ 0, 0 }} }};')
 tables.append('static const win32hle_shim *const V_all[] = { ' + ', '.join(f'V_{k}' for k in SPEC) + ' };\nstatic const char *const K_name[] = { ' + ', '.join(f'"{k}"' for k in SPEC) + ' };')
 open(sys.argv[1], 'w').write('\n'.join(out + tables) + '\n'); print('Direct3D 9:', total, 'methods on', len(SPEC), 'interfaces match mtld3d')

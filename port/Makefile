@@ -10,7 +10,7 @@ G := work/port/gen
 DLLS ?= granny2 d3dx9_29 mss32 mssmp3 binkw32
 MT := third_party/mtld3d/windows/target/native/aarch64-apple-darwin/release
 CF := -arch arm64 -std=gnu11 -O2 -g -Wall -Wno-unused-function -Wno-pointer-sign -Wno-comment -fwrapv -fno-strict-aliasing -DRECOMP_MEM_BASE=0x100000000000ull -DEH32_STANDALONE $(shell cat port/lift.flags) -I$(G) -I$(PC)/recomp32 -I$(W) -Iport -Iwork/port -I$(shell xcrun --show-sdk-path)/usr/include/libxml2
-OURS := main.o gdi.o wide.o misc.o crt.o audio.o d3d9.o xml.o script.o csharp.o nrbf.o dinput8.o trackpad.o animtables.o workers.o skeletons.o pulses.o fast.o coreaudio.o heapcheck.o
+OURS := main.o gdi.o wide.o misc.o crt.o audio.o d3d9.o xml.o script.o csharp.o nrbf.o dinput8.o trackpad.o animtables.o workers.o skeletons.o pulses.o draw.o fast.o coreaudio.o heapcheck.o
 THEIRS := hle_path.o kernel32_ext.o user32.o winmm.o ole32.o advapi32.o wsock32.o pe_loader.o storage.o dinput.o dsound.o
 PATCHED := guest_mem.o host_lite.o module.o kernel32_crt.o kernel32.o
 ifdef THREADS

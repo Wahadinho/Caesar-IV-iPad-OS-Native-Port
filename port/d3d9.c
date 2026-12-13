@@ -21,7 +21,242 @@ static void failed(const char *what, uint32_t r) { static int n; if (port_trace(
 #define CHECK(what, r) do { if ((int32_t)(r) < 0) failed(what, r); else if (port_trace("d3dcalls")) fprintf(stderr, "[d3d] %s %08X %08X %08X %08X\n", what, A32(1), A32(2), A32(3), A32(4)); } while (0)
 static int tex_kind(void *o);
 static void m_QueryInterface(void); static void m_AddRef(void); static void m_Release(void);
+static int counting, tracking; static void count_call(int kind, int slot); static void track(int kind, int slot, int after);      // TRACE=d3dcount, d3dstate
+#define COUNTED(k, s) do { if (counting) count_call(k, s); if (tracking) track(k, s, 0); } while (0)
+#define AFTER(k, s) do { if (tracking) track(k, s, 1); } while (0)
 #include "gen/d3d9_gen.inc"
+
+// ---- TRACE=d3dstate: the device state as Direct3D 9 defines it, with the state blocks the game's effects record, capture and
+// apply, and at each draw a hash of what that draw reads (below), folded into a hash of the frame. Two frames that set up
+// every draw the same way get the same hash, however the calls got there: the check for stage 4 of the plan, our own
+// sending of the draw list. Each frame logs "d3d state, frame N: hash, draws". Fixed-function calls (transforms, lights,
+// clears) go into the frame's hash in order. Buffer and texture contents are not hashed, only which ones are bound.
+// CreateStateBlock is taken as all of the state, whatever its type.
+enum { W_RS = 0, W_SS = 256, W_TSS = W_SS + 21 * 16, W_TEX = W_TSS + 8 * 33, W_VS = W_TEX + 21, W_PS, W_DECL, W_FVF, W_IB, W_STRM, W_FREQ = W_STRM + 12,
+       W_SCISSOR = W_FREQ + 4, W_VIEWPORT = W_SCISSOR + 4, W_RT = W_VIEWPORT + 6, W_DS = W_RT + 4, W_VSF = 1024, W_PSF = W_VSF + 1024, W_VSI = W_PSF + 896,
+       W_PSI = W_VSI + 64, W_VSB = W_PSI + 64, W_PSB = W_VSB + 16, W_ALL = W_PSB + 16 };
+static uint32_t cur[W_ALL];
+typedef struct { uint32_t guest, n; uint16_t *at; uint32_t *v; } sblock;
+static sblock *sbs; static uint32_t n_sbs; static uint16_t *rec_at; static uint32_t *rec_v, rec_n, rec_cap; static int recording;
+static uint64_t frame_hash; static uint32_t frame_draws; static void diff_draw(uint64_t h);
+static int d_rs, d_ss, d_tss, d_tex, d_vs, d_ps, d_decl, d_fvf, d_ib, d_strm, d_freq, d_scissor, d_viewport, d_rt, d_ds, d_vsf, d_psf, d_vsi, d_psi, d_vsb, d_psb,
+           d_begin_sb, d_end_sb, d_create_sb, d_make_vs, d_make_ps, d_dp, d_dip, d_dpup, d_dipup, d_clear, d_transform, d_material, d_light, d_light_on, d_clip;
+// What a shader reads, from its constant table (the CTAB comment D3DX's compiler writes): float, int and bool registers and
+// samplers. At a draw only these count, with the render states and what is bound: a register the shader doesn't read may
+// hold anything. A shader without a table counts all of them.
+typedef struct { uint32_t guest; uint64_t f[4], i, b, smp; } reads_t;
+static reads_t *reads; static uint32_t n_reads;
+static reads_t *reads_of(uint32_t g) { for (uint32_t i = 0; i < n_reads; i++) if (reads[i].guest == g) return &reads[i]; return NULL; }
+static void shader_made(uint32_t g, const uint32_t *t) {
+    if (!g || !t) return;
+    reads = realloc(reads, (n_reads + 1) * sizeof *reads); reads_t *r = &reads[n_reads++]; memset(r, 0xFF, sizeof *r); r->guest = g;
+    for (uint32_t i = 1; i < 65536 && t[i] != 0x0000FFFF; ) {
+        uint32_t op = t[i] & 0xFFFF;
+        if (op != 0xFFFE) { i++; continue; }
+        uint32_t len = (t[i] >> 16) & 0x7FFF; const uint32_t *c = t + i + 1;
+        if (len >= 7 && c[0] == 0x42415443) {                     // 'CTAB'
+            const uint8_t *base = (const uint8_t *)(c + 1); uint32_t n = c[4], at = c[5];
+            memset(r->f, 0, sizeof r->f), r->i = r->b = r->smp = 0;
+            for (uint32_t k = 0; k < n; k++) {
+                const uint8_t *e = base + at + 20 * k; uint16_t set, idx, cnt; memcpy(&set, e + 4, 2), memcpy(&idx, e + 6, 2), memcpy(&cnt, e + 8, 2);
+                for (uint32_t x = idx; x < (uint32_t)idx + cnt && x < 256; x++) {
+                    if (set == 2) r->f[x / 64] |= 1ull << (x % 64); else if (set == 1 && x < 64) r->i |= 1ull << x;
+                    else if (set == 0 && x < 64) r->b |= 1ull << x; else if (set == 3 && x < 64) r->smp |= 1ull << x;
+                }
+            }
+            return;
+        }
+        i += 1 + len;
+    }
+}
+static int slot_named(int k, const char *n) { for (int i = 0; V_all[k][i].name; i++) if (!strcmp(strchr(V_all[k][i].name, '.') + 1, n)) return i; return -1; }
+static int sampler(uint32_t s) { return s < 16 ? (int)s : s >= 256 && s <= 260 ? 16 + (int)(s - 256) : -1; }
+static void put(uint32_t at, uint32_t v) {
+    if (at >= W_ALL) return;
+    if (!recording) { cur[at] = v; return; }
+    if (rec_n == rec_cap) rec_cap = rec_cap ? 2 * rec_cap : 4096, rec_at = realloc(rec_at, rec_cap * sizeof *rec_at), rec_v = realloc(rec_v, rec_cap * sizeof *rec_v);
+    rec_at[rec_n] = (uint16_t)at, rec_v[rec_n++] = v;
+}
+static void put_n(uint32_t at, const void *p, uint32_t n) { const uint32_t *v = p; if (p) for (uint32_t i = 0; i < n; i++) put(at + i, v[i]); }
+static uint64_t mix(uint64_t h, uint64_t w) { h = (h ^ w) * 0x9E3779B97F4A7C15ull; return h ^ h >> 29; }
+static void fold(uint32_t what, int n) { uint64_t h = mix(0, what); for (int i = 1; i <= n; i++) h = mix(h, A32(i)); frame_hash = mix(frame_hash, h); }
+static void fold_data(const void *p, uint32_t bytes) { const uint8_t *b = p; uint64_t h = 0, w; for (uint32_t i = 0; p && i + 8 <= bytes; i += 8) memcpy(&w, b + i, 8), h = mix(h, w); frame_hash = mix(frame_hash, h); }
+static sblock *sb_of(uint32_t g, int make) {
+    for (uint32_t i = 0; i < n_sbs; i++) if (sbs[i].guest == g) return &sbs[i];
+    if (!make) return NULL;
+    sbs = realloc(sbs, (n_sbs + 1) * sizeof *sbs); sblock *b = &sbs[n_sbs++]; memset(b, 0, sizeof *b); b->guest = g; return b;
+}
+static void sb_set(sblock *b, const uint16_t *at, const uint32_t *v, uint32_t n) {     // the last value for each word wins
+    static int32_t last[W_ALL]; for (uint32_t i = 0; i < n; i++) last[at[i]] = (int32_t)i + 1;
+    free(b->at), free(b->v); b->at = malloc(n * sizeof *b->at + 2), b->v = malloc(n * sizeof *b->v + 4); b->n = 0;
+    for (uint32_t i = 0; i < n; i++) if (last[at[i]] == (int32_t)i + 1) b->at[b->n] = at[i], b->v[b->n++] = v[i];
+    for (uint32_t i = 0; i < n; i++) last[at[i]] = 0;
+}
+static void track(int k, int s, int after) {
+    if (!d_rs) {
+        d_rs = slot_named(K_dev, "SetRenderState"), d_ss = slot_named(K_dev, "SetSamplerState"), d_tss = slot_named(K_dev, "SetTextureStageState"), d_tex = slot_named(K_dev, "SetTexture");
+        d_vs = slot_named(K_dev, "SetVertexShader"), d_ps = slot_named(K_dev, "SetPixelShader"), d_decl = slot_named(K_dev, "SetVertexDeclaration"), d_fvf = slot_named(K_dev, "SetFVF");
+        d_ib = slot_named(K_dev, "SetIndices"), d_strm = slot_named(K_dev, "SetStreamSource"), d_freq = slot_named(K_dev, "SetStreamSourceFreq"), d_scissor = slot_named(K_dev, "SetScissorRect");
+        d_viewport = slot_named(K_dev, "SetViewport"), d_rt = slot_named(K_dev, "SetRenderTarget"), d_ds = slot_named(K_dev, "SetDepthStencilSurface");
+        d_vsf = slot_named(K_dev, "SetVertexShaderConstantF"), d_psf = slot_named(K_dev, "SetPixelShaderConstantF"), d_vsi = slot_named(K_dev, "SetVertexShaderConstantI");
+        d_psi = slot_named(K_dev, "SetPixelShaderConstantI"), d_vsb = slot_named(K_dev, "SetVertexShaderConstantB"), d_psb = slot_named(K_dev, "SetPixelShaderConstantB");
+        d_make_vs = slot_named(K_dev, "CreateVertexShader"), d_make_ps = slot_named(K_dev, "CreatePixelShader");
+        d_begin_sb = slot_named(K_dev, "BeginStateBlock"), d_end_sb = slot_named(K_dev, "EndStateBlock"), d_create_sb = slot_named(K_dev, "CreateStateBlock");
+        d_dp = slot_named(K_dev, "DrawPrimitive"), d_dip = slot_named(K_dev, "DrawIndexedPrimitive"), d_dpup = slot_named(K_dev, "DrawPrimitiveUP"), d_dipup = slot_named(K_dev, "DrawIndexedPrimitiveUP");
+        d_clear = slot_named(K_dev, "Clear"), d_transform = slot_named(K_dev, "SetTransform"), d_material = slot_named(K_dev, "SetMaterial"), d_light = slot_named(K_dev, "SetLight");
+        d_light_on = slot_named(K_dev, "LightEnable"), d_clip = slot_named(K_dev, "SetClipPlane");
+    }
+    if (k == K_sb && !after) {
+        sblock *b = sb_of(A32(0), 0); if (!b) return;
+        if (s == 4) for (uint32_t i = 0; i < b->n; i++) b->v[i] = cur[b->at[i]];          // Capture
+        if (s == 5) for (uint32_t i = 0; i < b->n; i++) put(b->at[i], b->v[i]);           // Apply
+        return;
+    }
+    if (k != K_dev) return;
+    uint32_t a = A32(1), b = A32(2), c = A32(3); int i;
+    if (after) {
+        if (s == d_end_sb) { recording = 0; if (a && MEM32(a)) sb_set(sb_of(MEM32(a), 1), rec_at, rec_v, rec_n); rec_n = 0; }
+        else if ((s == d_make_vs || s == d_make_ps) && b && MEM32(b)) shader_made(MEM32(b), APTR(1));
+        else if (s == d_create_sb && b && MEM32(b)) {                          // all of the state, as it is now (any type: all is the safe guess)
+            static uint16_t all[W_ALL]; for (uint32_t w = 0; w < W_ALL; w++) all[w] = (uint16_t)w;
+            sb_set(sb_of(MEM32(b), 1), all, cur, W_ALL);
+        }
+        return;
+    }
+    if (s == d_rs) put(W_RS + (a & 255), b);
+    else if (s == d_ss) { if ((i = sampler(a)) >= 0 && b < 16) put(W_SS + i * 16 + b, c); }
+    else if (s == d_tss) { if (a < 8 && b < 33) put(W_TSS + a * 33 + b, c); }
+    else if (s == d_tex) { if ((i = sampler(a)) >= 0) put(W_TEX + i, b); }
+    else if (s == d_vs) put(W_VS, a); else if (s == d_ps) put(W_PS, a); else if (s == d_decl) put(W_DECL, a); else if (s == d_fvf) put(W_FVF, a); else if (s == d_ib) put(W_IB, a);
+    else if (s == d_strm) { if (a < 4) put(W_STRM + 3 * a, b), put(W_STRM + 3 * a + 1, c), put(W_STRM + 3 * a + 2, A32(4)); }
+    else if (s == d_freq) { if (a < 4) put(W_FREQ + a, b); }
+    else if (s == d_scissor) put_n(W_SCISSOR, APTR(1), 4);
+    else if (s == d_viewport) put_n(W_VIEWPORT, APTR(1), 6);
+    else if (s == d_rt) { if (a < 4) cur[W_RT + a] = b; }
+    else if (s == d_ds) cur[W_DS] = a;
+    else if (s == d_vsf) { if (a + c <= 256) put_n(W_VSF + 4 * a, APTR(2), 4 * c); }
+    else if (s == d_psf) { if (a + c <= 224) put_n(W_PSF + 4 * a, APTR(2), 4 * c); }
+    else if (s == d_vsi) { if (a + c <= 16) put_n(W_VSI + 4 * a, APTR(2), 4 * c); }
+    else if (s == d_psi) { if (a + c <= 16) put_n(W_PSI + 4 * a, APTR(2), 4 * c); }
+    else if (s == d_vsb) { if (a + c <= 16) put_n(W_VSB + a, APTR(2), c); }
+    else if (s == d_psb) { if (a + c <= 16) put_n(W_PSB + a, APTR(2), c); }
+    else if (s == d_begin_sb) recording = 1, rec_n = 0;
+    else if (s == d_dp || s == d_dip || s == d_dpup || s == d_dipup) {
+        uint64_t h = 0, w; for (uint32_t x = 0; x < W_SS; x += 2) memcpy(&w, &cur[x], 8), h = mix(h, w);       // render states
+        for (uint32_t x = W_VS; x < W_VSF; x++) h = mix(h, cur[x]);                                                 // shaders, buffers, view
+        reads_t *v = reads_of(cur[W_VS]), *p = reads_of(cur[W_PS]); static reads_t all; if (!all.guest) memset(&all, 0xFF, sizeof all), all.guest = 1;
+        if (!v) v = &all; if (!p) p = cur[W_PS] ? &all : NULL;
+        for (uint32_t x = 0; x < 256; x++) if (v->f[x / 64] >> (x % 64) & 1) for (int y = 0; y < 4; y++) h = mix(h, cur[W_VSF + 4 * x + y]);
+        for (uint32_t x = 0; x < 16; x++) { if (v->i >> x & 1) for (int y = 0; y < 4; y++) h = mix(h, cur[W_VSI + 4 * x + y]); if (v->b >> x & 1) h = mix(h, cur[W_VSB + x]); }
+        if (p) {
+            for (uint32_t x = 0; x < 224; x++) if (p->f[x / 64] >> (x % 64) & 1) for (int y = 0; y < 4; y++) h = mix(h, cur[W_PSF + 4 * x + y]);
+            for (uint32_t x = 0; x < 16; x++) { if (p->i >> x & 1) for (int y = 0; y < 4; y++) h = mix(h, cur[W_PSI + 4 * x + y]); if (p->b >> x & 1) h = mix(h, cur[W_PSB + x]); }
+            for (uint32_t x = 0; x < 16; x++) if (p->smp >> x & 1) { h = mix(h, cur[W_TEX + x]); for (int y = 0; y < 16; y++) h = mix(h, cur[W_SS + 16 * x + y]); }
+        } else for (uint32_t x = W_SS; x < W_VS; x++) h = mix(h, cur[x]);                                       // fixed function: all stages
+        diff_draw(h); frame_hash = mix(frame_hash, h); fold((uint32_t)s, s == d_dip ? 6 : s == d_dp ? 3 : s == d_dpup ? 2 : 4); frame_draws++;
+    }
+    else if (recording) return;
+    else if (s == d_clear) fold((uint32_t)s, 6);
+    else if (s == d_transform) { fold((uint32_t)s, 1); fold_data(APTR(2), 64); }
+    else if (s == d_material) fold_data(APTR(1), 68);
+    else if (s == d_light) { fold((uint32_t)s, 1); fold_data(APTR(2), 104); }
+    else if (s == d_light_on || s == d_clip) fold((uint32_t)s, 2);
+}
+// D3DSTATE_DIFF=1 (with an A/B switch that alternates frames, such as DRAW_NOSAVE=alt): find the first draw whose state
+// differs between an even and an odd frame, then log which words of the state differ there.
+static int diff_phase = -1; static uint32_t *draw_hash, draw_cap, diff_at, diff_count; static uint32_t *snap;
+static const char *word_name(uint32_t w, char *b) {
+    if (w < W_SS) sprintf(b, "render state %u", w); else if (w < W_TSS) sprintf(b, "sampler %u state %u", (w - W_SS) / 16, (w - W_SS) % 16);
+    else if (w < W_TEX) sprintf(b, "texture stage %u state %u", (w - W_TSS) / 33, (w - W_TSS) % 33); else if (w < W_VS) sprintf(b, "texture %u", w - W_TEX);
+    else if (w < W_VSF) sprintf(b, "word %u (shaders, buffers, view)", w); else if (w < W_PSF) sprintf(b, "vertex constant %u.%u", (w - W_VSF) / 4, (w - W_VSF) % 4);
+    else if (w < W_VSI) sprintf(b, "pixel constant %u.%u", (w - W_PSF) / 4, (w - W_PSF) % 4); else sprintf(b, "int/bool constant word %u", w);
+    return b;
+}
+static int is_read(uint32_t w) {                // does the draw now bound read this word of the state?
+    reads_t *v = reads_of(cur[W_VS]), *p = reads_of(cur[W_PS]);
+    if (w < W_SS || (w >= W_VS && w < W_VSF)) return 1;
+    if (w >= W_VSF && w < W_PSF) { uint32_t x = (w - W_VSF) / 4; return !v || v->f[x / 64] >> (x % 64) & 1; }
+    if (w >= W_PSF && w < W_VSI) { uint32_t x = (w - W_PSF) / 4; return cur[W_PS] && (!p || p->f[x / 64] >> (x % 64) & 1); }
+    if (!cur[W_PS]) return 1;
+    if (w >= W_SS && w < W_TSS) { uint32_t x = (w - W_SS) / 16; return !p || p->smp >> x & 1; }
+    if (w >= W_TEX && w < W_VS) { uint32_t x = w - W_TEX; return !p || p->smp >> x & 1; }
+    return w >= W_VSI;
+}
+static void diff_draw(uint64_t h) {
+    if (diff_phase < 0) return;
+    uint32_t d = frame_draws, odd = port_frames & 1;
+    if (diff_phase == 0 && !odd) { if (d >= draw_cap) draw_cap = d + 4096, draw_hash = realloc(draw_hash, draw_cap * 4); draw_hash[d] = (uint32_t)h; }
+    else if (diff_phase == 1 && odd && d < draw_cap && draw_hash[d] != (uint32_t)h) { if (diff_at == ~0u) diff_at = d; diff_count++; }
+    else if (diff_phase == 2 && !odd && d == diff_at) { snap = malloc(sizeof cur); memcpy(snap, cur, sizeof cur); }
+    else if (diff_phase == 3 && odd && d == diff_at && snap) {
+        int n = 0; char b[64];
+        extern uint32_t port_effect_now;
+        port_log("d3d state at draw %u: effect %08X, vertex shader %08X, pixel shader %08X (%s)", d, port_effect_now, cur[W_VS], cur[W_PS], reads_of(cur[W_PS]) ? "table read" : "no table");
+        for (uint32_t w = 0; w < W_ALL; w++) if (cur[w] != snap[w] && is_read(w) && n++ < 60) port_log("d3d state differs at draw %u: %s is %08X on the odd frame, %08X on the even", d, word_name(w, b), cur[w], snap[w]);
+        port_log("d3d state: %d words that the draw reads differ at draw %u", n, d);
+    }
+}
+static void diff_frame(void) {
+    if (diff_phase < 0 || port_frames < 1300) return;
+    int odd = port_frames & 1;
+    if (diff_phase == 0 && !odd) diff_phase = 1, diff_at = ~0u, diff_count = 0;
+    else if (diff_phase == 1 && odd) { port_log("d3d state: %u of %u draws differ, the first is %d", diff_count, frame_draws, (int)diff_at); diff_phase = diff_at == ~0u ? -1 : 2; }
+    else if (diff_phase == 2 && !odd) diff_phase = 3;
+    else if (diff_phase == 3 && odd) diff_phase = -1;
+}
+static void track_frame(void) {
+    if (!tracking) return;
+    diff_frame();
+    port_log("d3d state, frame %u: %016llX, %u draws", port_frames, (unsigned long long)frame_hash, frame_draws);
+    frame_hash = 0, frame_draws = 0;
+}
+
+// ---- TRACE=d3dcount: the game's Direct3D calls a frame, by method, and how many set what is already set (as far as we can
+// tell: a state block's Apply or a Reset makes our copy unknown). Every 300 frames, the 24 most called. For stage 4 of the plan.
+static uint32_t calls[K_count][128], same[K_count][128], sb_apply, counted_from;
+static uint32_t rs[256], ss[20][16], tx[24], strm[4][3], one[5]; static float vsc[256 * 4], psc[224 * 4];
+static int s_rs, s_ss, s_tx, s_vsc, s_psc, s_strm, s_ib, s_decl, s_vs, s_ps, s_fvf;
+static void forget_state(void) { memset(rs, 0xEE, sizeof rs); memset(ss, 0xEE, sizeof ss); memset(tx, 0xEE, sizeof tx); memset(strm, 0xEE, sizeof strm); memset(one, 0xEE, sizeof one); memset(vsc, 0xEE, sizeof vsc); memset(psc, 0xEE, sizeof psc); }
+static int set1(uint32_t *was, uint32_t v) { int s = *was == v; *was = v; return s; }
+static int setf(float *was, uint32_t at, uint32_t n, uint32_t most) { if (at + n > most) return 0; float *v = (float *)APTR(2); int s = !memcmp(was + 4 * at, v, 16 * n); memcpy(was + 4 * at, v, 16 * n); return s; }
+static void count_call(int k, int s) {
+    if (s >= 128) return;
+    calls[k][s]++; if (k == K_sb && s == 5) sb_apply++, forget_state();
+    if (k != K_dev) return;
+    uint32_t a = A32(1), b = A32(2), c = A32(3); int r = 0;
+    if (s == s_rs) r = a < 256 && set1(&rs[a], b);
+    else if (s == s_ss) r = a < 20 && b < 16 && set1(&ss[a][b], c);
+    else if (s == s_tx) r = a < 24 && set1(&tx[a], b);
+    else if (s == s_vsc) r = setf(vsc, a, c, 256);
+    else if (s == s_psc) r = setf(psc, a, c, 224);
+    else if (s == s_strm) r = a < 4 && set1(&strm[a][0], b) & set1(&strm[a][1], c) & set1(&strm[a][2], A32(4));
+    else if (s == s_ib) r = set1(&one[0], a); else if (s == s_decl) r = set1(&one[1], a); else if (s == s_vs) r = set1(&one[2], a);
+    else if (s == s_ps) r = set1(&one[3], a); else if (s == s_fvf) r = set1(&one[4], a);
+    same[k][s] += r;
+}
+static void count_frame(void) {
+    if (!counting) return;
+    if (!counted_from) {
+        counted_from = port_frames, forget_state();
+        s_rs = slot_named(K_dev, "SetRenderState"), s_ss = slot_named(K_dev, "SetSamplerState"), s_tx = slot_named(K_dev, "SetTexture"), s_vsc = slot_named(K_dev, "SetVertexShaderConstantF");
+        s_psc = slot_named(K_dev, "SetPixelShaderConstantF"), s_strm = slot_named(K_dev, "SetStreamSource"), s_ib = slot_named(K_dev, "SetIndices"), s_decl = slot_named(K_dev, "SetVertexDeclaration");
+        s_vs = slot_named(K_dev, "SetVertexShader"), s_ps = slot_named(K_dev, "SetPixelShader"), s_fvf = slot_named(K_dev, "SetFVF");
+        memset(calls, 0, sizeof calls), memset(same, 0, sizeof same), sb_apply = 0; return;
+    }
+    uint32_t n = port_frames - counted_from; if (n < 300) return;
+    char line[3000]; int at = 0; uint64_t all = 0, all_same = 0;
+    for (int k = 0; k < K_count; k++) for (int s = 0; s < 128; s++) all += calls[k][s], all_same += same[k][s];
+    for (int top = 0; top < 24; top++) {
+        int bk = -1, bs = -1; uint32_t most = 0;
+        for (int k = 0; k < K_count; k++) for (int s = 0; s < 128; s++) if (calls[k][s] > most) most = calls[k][s], bk = k, bs = s;
+        if (bk < 0) break;
+        at += snprintf(line + at, sizeof line - at, "%s %s %.0f", top ? "," : "", V_all[bk][bs].name, (double)most / n);
+        if (same[bk][bs]) at += snprintf(line + at, sizeof line - at, " (%.0f%% same)", 100.0 * same[bk][bs] / most);
+        calls[bk][bs] = 0;
+    }
+    port_log("d3d calls, frames %u-%u: %.0f a frame, %.0f%% setting what was set, %.1f state block applies a frame; %s", counted_from, port_frames, (double)all / n, all ? 100.0 * all_same / all : 0, (double)sb_apply / n, line);
+    memset(calls, 0, sizeof calls), memset(same, 0, sizeof same), sb_apply = 0, counted_from = port_frames;
+}
 
 // ---- wrappers, found again by host pointer so the game sees one object per object
 static uint32_t vtables[K_count]; enum { NB = 1 << 16 };
@@ -127,10 +362,10 @@ static void pace(int moved) {
     else { if (!resting) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); } next += per; }
     back = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
-static void m_dev_Present(void) { void *h = this_host(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
+static void m_dev_Present(void) { void *h = this_host(); count_frame(); track_frame(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
 static void m_dev_GetCreationParameters(void) { uint32_t p = A32(1); struct { uint32_t a, t; void *w; uint32_t f; } c = { 0 }; void *h = this_host(); uint32_t r = ((uint32_t (*)(void *, void *))VT(h, S_dev_GetCreationParameters))(h, &c); MEM32(p) = c.a, MEM32(p + 4) = c.t, MEM32(p + 8) = last_hwnd, MEM32(p + 12) = c.f; RET(r, 2); }
 static void m_dev_CreateAdditionalSwapChain(void) { void *h = this_host(), *o = NULL; hpp p; uint32_t w = last_hwnd; pp_in(A32(1), &p, 0); last_hwnd = w; uint32_t r = ((uint32_t (*)(void *, hpp *, void **))VT(h, S_dev_CreateAdditionalSwapChain))(h, &p, &o); if (A32(2)) MEM32(A32(2)) = (int32_t)r < 0 ? 0 : wrap(o, K_swap); CHECK("dev.CreateAdditionalSwapChain", r); RET(r, 3); }
-static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
+static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); count_frame(); track_frame(); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
 static void m_swap_GetPresentParameters(void) { void *h = this_host(); hpp p = { 0 }; uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_swap_GetPresentParameters))(h, &p); if ((int32_t)r >= 0) pp_out(A32(1), &p); RET(r, 2); }
 
 // ---- screenshots, through the game's own device: SHOT=frame[,frame...] writes work/port/shot-<frame>.bmp; an entry ending in
@@ -281,5 +516,5 @@ static void k_zero1(void) { RET(0, 1); } static void k_zero2(void) { RET(0, 2); 
 static void k_zero0(void) { RET(0, 0); }
 void port_d3d_init(void) {
     static win32hle_shim t[] = { { "Direct3DCreate9", k_Direct3DCreate9 }, { "D3DPERF_BeginEvent", k_zero2 }, { "D3DPERF_EndEvent", k_zero0 }, { "D3DPERF_SetOptions", k_zero1 }, { "D3DPERF_GetStatus", k_zero0 }, { 0, 0 } };
-    win32hle_register(t); int32_t r = mtld3d_set_lock_memory_source(reserve, NULL); if (r) hle_fatal("mtld3d refused our Lock memory: %08X", r);
+    win32hle_register(t); counting = port_trace("d3dcount"), tracking = port_trace("d3dstate"); if (getenv("D3DSTATE_DIFF")) diff_phase = 0; int32_t r = mtld3d_set_lock_memory_source(reserve, NULL); if (r) hle_fatal("mtld3d refused our Lock memory: %08X", r);
 }

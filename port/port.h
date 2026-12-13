@@ -13,7 +13,7 @@ extern const port_dll_t port_dlls[];          // the translated DLLs (work/port/
 uint32_t port_export(const char *name);       // a translated DLL's function, or 0
 uint32_t port_proc_address(uint32_t base, uint32_t name);
 
-extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[], port_skeleton_shims[], port_pulse_shims[];
+extern const win32hle_shim port_wide[], port_shell[], port_ole[], port_misc[], port_crt[], port_gdi[], port_audio[], port_user[], port_dinput[], port_trackpad[], port_animtables[], port_skeleton_shims[], port_pulse_shims[], port_draw_shims[];
 
 // strings: a guest UTF-16 string as UTF-8 in this thread's scratch, and back into a guest buffer
 char *port_utf8(uint32_t wide, char *out, size_t n);
@@ -39,6 +39,7 @@ void port_parallel_on(size_t n, int threads, void (*job)(void *ctx, size_t i), v
 void port_skeletons_init(void); void port_skeletons_report(const char *when);
 int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 sample ahead, 2 check, 3 step 3's resample check
 void port_pulses_init(void);                  // pulses.c: the simulation's thinking paced by the clock; TRACE=pulses counts it
+void port_draw_init(void);                    // draw.c: less work in sending the draw list (stage 4)
 int port_think_rate(void);                     // main.m: the Settings window's thinking rate (THINK_RATE overrules it)
 extern uint32_t port_moved_at;                // d3d9.c: the last frame at which the camera moved
 extern uint32_t port_scene_frame;             // pulses.c: the last frame at which the city's scene was updated (none in the menus)

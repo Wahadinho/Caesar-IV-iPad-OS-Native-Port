@@ -368,7 +368,7 @@ int main(int argc, char **argv) {
     hle_mem_init(); win32hle_trace = port_trace("calls");
     NSScreen *scr = NSScreen.mainScreen; port_screen_w = (int)(scr.frame.size.width * scr.backingScaleFactor), port_screen_h = (int)(scr.frame.size.height * scr.backingScaleFactor); if (port_screen_w < 800) port_screen_w = 1280, port_screen_h = 800;
     const char *sz = getenv("SIZE"); if (sz) sscanf(sz, "%dx%d", &port_screen_w, &port_screen_h);
-    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput, port_trackpad, port_animtables, port_skeleton_shims, port_pulse_shims }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
+    const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput, port_trackpad, port_animtables, port_skeleton_shims, port_pulse_shims, port_draw_shims }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
     for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) win32hle_register(ours[i]);
     for (size_t i = 0; i < sizeof theirs / sizeof *theirs; i++) win32hle_register(theirs[i]);
     port_d3d_init(); port_xml_init(); port_script_init(); hle_dsound_register_com(); eh32_standalone_init();
@@ -377,7 +377,7 @@ int main(int argc, char **argv) {
     char cwd[1024]; realpath("original/game", cwd); char args[500] = "\"C:\\game\\CaesarIV.exe\""; for (int i = 1; i < argc; i++) strlcat(args, " ", sizeof args), strlcat(args, argv[i], sizeof args);
     hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
     mach_enter();
-    load_dlls(); load_game("work/lift/C4l.exe"); port_trackpad_init(); port_animtables_init(); port_skeletons_init(); port_pulses_init(); chdir(cwd);
+    load_dlls(); load_game("work/lift/C4l.exe"); port_trackpad_init(); port_animtables_init(); port_skeletons_init(); port_pulses_init(); port_draw_init(); chdir(cwd);
     if (getenv("WORKERS") && (!strcmp(getenv("WORKERS"), "test") || !strcmp(getenv("WORKERS"), "guard"))) port_workers_test();
     hle_call_guest(0x6AC89F, 0, NULL);            // the game's C runtime start, which calls WinMain
     port_log("the entry point returned"); return 0;

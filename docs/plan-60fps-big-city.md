@@ -304,6 +304,27 @@ Roma et Nero at Fast for ten minutes, the same build (with the Lock memory fix, 
 - **Risk:** medium. Each kind of item (terrain, water, people, particles, interface) has to be covered. Kinds we don't cover go the old way.
 - **Open question from the docs:** how many effect passes a frame has. Stage 1's counters answer it.
 
+### Stage 4 so far, 13 December 2026
+
+**How the list is sent** (a helper's study of `sub_00624270`, checked with counters in a paused Roma et Nero frame):
+- Consecutive items with the same effect make a run: about 733 runs a frame, 8 draws each, 5,900 draws in all. `Begin` and `BeginPass` are once per run, not per item; `CommitChanges` is per item. So the plan's first bullet was wrong about `BeginPass`.
+- Our Direct3D layer gets 56,000 calls a frame, 11% of them setting what was already set, and 3,665 state block captures and as many applies.
+- Where the 26% of the frame (16 ms) goes: the game's binders, which work out each effect parameter, 8.8%, through 39,600 calls a frame from 37 binders, about 130 ns each. D3DX's `CommitChanges` 3.8%. The instanced path 4%. Choosing a technique 2.5%. D3DX's Set methods together under 1.5%, and its state saving at `Begin`/`End` about 1%.
+
+**The check is built:** `TRACE=d3dstate` (`port/d3d9.c`) keeps the device's whole state as Direct3D 9 defines it, state blocks included, and at each draw hashes what that draw's shaders read (from their constant tables), plus the render states and what is bound. With a switch that alternates frames, `D3DSTATE_DIFF=1` finds the first draw that differs between the two and names the states.
+
+**Tried:**
+
+| Change | Check | Result |
+|---|---|---|
+| Effects don't save and restore state (`D3DXFX_DONOTSAVESTATE`) | 3,956 of 5,901 draws differ: some passes rely on the texture the restore puts back. Trees turn white | Dropped. It would save about 1% |
+| Skip effect parameter Sets that repeat the value D3DX holds (`DRAW_FILTER=1`, `port/draw.c`) | All draws the same; 44% of the 8,900 Sets a frame skipped | No faster: 16.5–16.8 frames a second either way. Kept off, as a tool |
+| Keep failed technique searches too (`tools/patch_game.py`, 0x5C562D) | Each key always goes with the same requirement list, so a failed search would fail again | Technique choice from 2.5% to 0.35% of the frame, the draw loop from 26.4% to 24.9%. In |
+
+Frame rates vary by about ±0.3 frames a second between runs, as much as a 2% gain, so the profiles' shares are the measure for steps this size.
+
+**What it means for the stage.** There is no single waste to cut. The time is spread over small game functions, each paying the translated code's overhead. Real gains need the per-item work done natively: the 18 binders that make 91% of the calls (7 to 66 instructions each, with about 15 helpers), then `CommitChanges` and the instanced path. A cheaper first step: a binder whose inputs haven't changed since its last call (the material and texture binders read only the current material and attribute set) can be skipped when D3DX already holds its value. That covers about half the binder calls.
+
 ### Stage 5. Our own walk of the scene and bounds
 
 - The old stage 4, unchanged in aim: the same list, compared item for item every frame.
