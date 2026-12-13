@@ -356,6 +356,29 @@ After stage 5 the game thread draws in about 22 ms. At half the thread for the s
 
 **Where the walk's time goes.** Spread thin: 40% of the paused frame over dozens of functions, none over 3%. Culling (each node's box against each view, through five virtual calls to an SSE plane test) is the largest group, about 10% of the frame; lazy world matrices about 4.5%. So the gain must come from doing the walk natively, piece by piece, each piece checked by the paused frames' identical output; keeping results comes after, where it is safe.
 
+### Stage 5 results, and where the plan stops, 13 December 2026
+
+**Done** (branch `stage5`, off by default behind `WALK_CULL`, `WALK_VISIT` and `WALK_ITEMS`; see `docs/playable-results.md`): our own culling, visits of groups, transforms, skeletal models and geometry nodes, items with their distance and light pick, and a memory of buckets already found in the same walk. With `alt` in a paused city, every item comes out byte for byte as the game's.
+
+| Paused Roma et Nero | Stage 4 build | Stage 5 |
+|---|---|---|
+| Frames a second | 17.9 | 23.5 |
+| Power | 5.1 W | 5.4 W |
+| Preparing a frame | 39.1 ms | 24.1 ms |
+| of which the walk | 22.9 ms | 7.4 ms |
+
+At Normal speed, preparing a frame went from 63 to about 24 ms; the check runs showed about 11 frames a second instead of 7.5, not yet measured cleanly. A profile of the paused frame now: sending the draw list 31%, skeletons 18%, bounds 17%, the walk and the sort the rest.
+
+**Decision, 13 December.** The plan stops after stage 5. Roma et Nero is the worst case, not how the game is played; 60 frames a second there needs stages 6 and 7, weeks of work that would keep more cores busy, against the port's aim of quiet fans. Our own bounds (1 to 1.5 days for about 5 ms) and sort (about 2 ms) are dropped.
+
+**Wrap-up, still to do:**
+1. Main's memory fix (`d987995`) is merged into `stage5`; its three retranslated chunks (`recomp_0105.c`, `0112.c`, `0113.c`) and `C4l.exe` were copied from main's `work/lift`. Finish compiling them into `work/lift/fast` and `work/lift/mt` (step 3 of the build steps; for `mt` add `-DRECOMP_THREADS`), then build both binaries (`make -f port/Makefile`, and with `THREADS=1`).
+2. Checks with everything on: `alt` paused with `TRACE=walk` in two or three other cities or missions (every item the same); `WALK_CULL=check` at Normal speed (no differences); 20 minutes of Roma at Fast (no crash, memory about as on main, 1,057 MB).
+3. Switch the three on by default (`0` turns each off) and update `docs/playable-results.md`.
+4. Merge `stage5` into main. Main's translated code then needs the new `recomp_types.h` with 53 hooks: run `port/lift_cc.sh` for `fast` and `mt` there (everything recompiles, since the header changes), or copy the worktree's `work/lift/fast` and `work/lift/mt`, which match main after the merge. Rebuild `caesar4-mt`, the play build. Don't push without asking.
+
+**After that,** the work turns from speed to what is felt in play and in sharing: full screen and native resolutions, remappable hotkeys, the installer that builds from the player's own game, the Intel build, and a build from a fresh clone.
+
 ### Stage 6. Simulation on its own core (plan B)
 
 - Needed for anything above about 25 frames at Normal speed. The simulation needs 0.5 to 0.7 of a core; it cannot stay on the drawing thread.
