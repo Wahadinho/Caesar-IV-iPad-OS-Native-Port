@@ -6,7 +6,7 @@ This repository holds only the tools and the Mac side. It contains no game files
 
 ## State
 
-The game can be played: missions, building, saving and loading work, including the saves that came with the game. On a trackpad you can move, zoom, turn and tilt the map with gestures; the mouse works as it always did. Results, known gaps and measurements are in [docs/playable-results.md](docs/playable-results.md).
+The game can be played: missions, building, saving and loading work, including the saves that came with the game. On a trackpad you can move, zoom, turn and tilt the map with gestures (see [the list](docs/playable-results.md#trackpad)); the mouse works as it always did. Results, known gaps and measurements are in [docs/playable-results.md](docs/playable-results.md).
 
 Some known gaps: typed letters follow the US keyboard layout, and a few dozen Windows functions the game might call are not written yet (the game stops with a clear message if it calls one). Very large cities are still slow; [docs/plan-60fps-big-city.md](docs/plan-60fps-big-city.md) is the plan for that.
 
