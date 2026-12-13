@@ -145,9 +145,10 @@ static pulser_t *pulser_of(uint32_t p) {          // each city loaded makes a ne
 }
 
 // ---- the game's clock: the scene, noted at its update, keeps the game time
-static uint32_t scene;
-static void scene_update(void) { scene = g_ecx; recomp_lookup(SCENE_UPDATE)(); }
+static uint32_t scene; uint32_t port_scene_frame;
+static void scene_update(void) { scene = g_ecx, port_scene_frame = port_frames; recomp_lookup(SCENE_UPDATE)(); }
 static double game_time(void) { double t = 0; if (scene) memcpy(&t, hle_ptr(scene + SCENE_TIME), sizeof t); return t; }
+double port_game_time(void) { return game_time(); }
 
 // ---- our runner: the game's loop, one unit at a time
 static uint32_t bucket_of(uint32_t p) { return MEM32(p + P_BUCKETS) + MEM32(p + P_INDEX) * 16; }
@@ -318,10 +319,10 @@ void port_pulses_init(void) {
     if (mode == FRAMES && !tracing) return;
     if (MEM32(PULSER + 4) != BUCKET) { port_log("pulses: TPulser's table is not where we know it; the game's own loop runs"); return; }
     MEM32(PULSER + 4) = hle_resolve("Game::bucket");
-    if (mode == CLOCK) {                        // the game scene's update, for the game's clock
+    {                                           // the game scene's update, for the game's clock: thinking's floor, and resting while paused (d3d9.c)
         int found = 0;
         for (uint32_t a = RDATA; a < RDATA_END; a += 4) if (MEM32(a) == SCENE_UPDATE && is_slot(a, 12)) MEM32(a) = hle_resolve("Game::scene"), found++;
-        if (!found) port_log("pulses: no table holds the game scene's update; thinking keeps no floor in game time");
+        if (!found) port_log("pulses: no table holds the game scene's update; thinking keeps no floor in game time, and the game doesn't rest while paused");
     }
     if (mode == CLOCK) port_log("pulses: the clock paces thinking, %g buckets a second, within %g of the main thread (%g while the camera moves)", rate, share, share_moving);
     if (!tracing) return;

@@ -41,6 +41,11 @@ int port_skeletons_mode(void);                // SKELETONS: 0 the old order, 1 s
 void port_pulses_init(void);                  // pulses.c: the simulation's thinking paced by the clock; TRACE=pulses counts it
 int port_think_rate(void);                     // main.m: the Settings window's thinking rate (THINK_RATE overrules it)
 extern uint32_t port_moved_at;                // d3d9.c: the last frame at which the camera moved
+extern uint32_t port_scene_frame;             // pulses.c: the last frame at which the city's scene was updated (none in the menus)
+double port_game_time(void);                  // pulses.c: the city's game time in seconds; it stands still while paused
+extern uint64_t port_input_ns;                // main.m: when the player last gave input (CLOCK_UPTIME_RAW)
+int port_wait_event(double seconds);          // main.m: wait for the next event, or the time; 1 if an event came
+double port_rest_rate(void);                  // main.m: frames a second while paused and nothing moves, 0 for no resting
 int port_skeletons_sample(const uint32_t args[6]);      // before each sample the game makes (animtables.c's hook): 1 if made ahead
 void port_skeletons_sampled(const uint32_t args[6]);    // after each sample the game makes itself
 uint32_t port_skeletons_scratch(void);        // inside a job: this slot's own scratch pose

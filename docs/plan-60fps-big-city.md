@@ -281,6 +281,21 @@ Roma et Nero at Fast for ten minutes, the same build (with the Lock memory fix, 
 - **Check:** `SKELETONS=check` still compares every sample that is made, bit for bit. Paused pictures must be identical. A switch turns it off.
 - **Risk:** animation events (sounds, attached goods) fire a frame or two later.
 
+### Stage 3 results, 13 December 2026
+
+**Resting is built** (`pace()` in `port/d3d9.c`, "Rest while paused" in the Settings window, on by default). In a city, once game time has stood still, the camera hasn't moved and there has been no input for a second, the frame limit drops to 5. The game then waits for input instead of sleeping, so any input brings back the full rate at once.
+
+- Roma et Nero paused gave the same picture, pixel for pixel, at frames 1,500, 1,560, 1,620 and 1,800 (18 s), so nothing is lost by drawing it less often.
+- Roma et Nero paused, nothing moving, two rounds in turns: 17.6 frames a second, 111% of a core and 5.33–5.43 W before; 5.0 frames, 35% and 1.58–1.72 W resting. The graphics chip goes from 13.4% to 4.8% busy. That is the "under 2 W" the plan estimated.
+- The music goes on: 52 seconds recorded while resting has no gaps or clicks, at the same level as at full speed.
+- Wake-ups stay at about 7,500 a second in both, so something else wakes the process. Worth a look later for battery life.
+
+**Animating every second or third frame is not built yet.** What the code says (`port/skeletons.c`):
+- It would not act in Roma et Nero today. The plan does it only above about 20 frames a second, and Roma et Nero runs at 8 at Normal. Below that, a pose two frames old would show.
+- In Caralis the gain is small: sampling holds the game's thread for about 1.2 ms of a 21 ms frame, and the frame is mostly drawing.
+- A sample does more than make the pose. It also moves the animation's controls on: their clocks, completion and loops, which the game reads right afterwards. Skipping it delays those, and so the sounds and goods tied to them. `SKELETONS=check` would report every stale pose as a difference.
+- It becomes worth doing once stages 4 and 5 bring Roma et Nero above 20 frames, when the skeleton walk (12 ms) is a large share of a short frame.
+
 ### Stage 4. Our own sending of the draw list
 
 - The engine hands over a sorted list (D). The game's loop sends it item by item through D3DX effects, with `CommitChanges` and `BeginPass` for each (D). That is 13 ms.

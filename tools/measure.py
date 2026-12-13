@@ -4,7 +4,8 @@
 
 A * after a label also records a `sample` there. The logs and recordings go to work/port/measure. For example, the saved city Caralis:
     python3 tools/measure.py caralis 90 "200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click 324 645" 'city:2000:6'
-Without FPS the port's own limit applies: 60, or 30 on battery (ON_BATTERY=1 pretends, BATTERY30=0 turns that off). Compare runs at the same
+Without FPS the port's own limit applies: 60, or 30 on battery (ON_BATTERY=1 pretends, BATTERY30=0 turns that off), and a paused city
+with nothing moving rests at 5 frames a second (REST_FPS=0 turns that off). Compare runs at the same
 frame rate only: the work is the same each frame, so a higher rate costs more. Close other programs that load the Mac. If the city is loaded,
 the time from the last input before it to the city being ready is printed too."""
 import ctypes, os, re, subprocess, sys, time

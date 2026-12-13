@@ -104,18 +104,27 @@ static void m_d3d_GetAdapterMonitor(void) { RET(0x10001, 2); }
 static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
 // The game draws as fast as it can, so we hold it to 60 frames a second, or to 30 on battery when the player's setting asks for it and the camera stands still.
 // A slower display sets its own pace; we also hold to it when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none
+// Rest: in a city, with the game paused, the camera still and no input for a second, the picture doesn't change (Roma et Nero
+// gave the same picture, pixel for pixel, for 18 s), yet the game draws it as fast as it can. Then we hold it to port_rest_rate()
+// (5) frames a second, waiting for input instead of sleeping, so a click or a key wakes it at once. Not with FPS set (tests).
 // port_pace_work and port_pace_period: how long the game takes for a frame, averaged over recent frames, and the time a frame
 // may take (0: no limit), in ns; skeletons.c samples ahead on all cores only when the game falls behind
 double port_frame_limit(void); int port_camera_moved(void); uint32_t port_moved_at; double port_pace_work, port_pace_period;
 static void pace(int moved) {
-    static double limit, top, fixed; static uint64_t next, asked, moved_at, back; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    static double limit, top, fixed, rest, game_was; static uint64_t next, asked, moved_at, back, changed_at; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (back) port_pace_work += ((double)(now - back) - port_pace_work) / 16;
-    if (now - asked > 1000000000u) { const char *e = getenv("FPS"); fixed = e ? atof(e) : -1; limit = port_frame_limit(); top = port_refresh() * 1.02; asked = now; }      // a power cable is noticed within a second
+    if (now - asked > 1000000000u) { const char *e = getenv("FPS"); fixed = e ? atof(e) : -1; limit = port_frame_limit(); top = port_refresh() * 1.02; rest = port_rest_rate(); asked = now; }      // a power cable is noticed within a second
     if (moved) moved_at = now;
-    double rate = fixed >= 0 ? fixed : fmin(now - moved_at < 300000000u ? fmax(limit, 60) : limit, top);
+    double game = port_game_time(); if (game != game_was || port_frames - port_scene_frame > 2) changed_at = now; game_was = game;     // running, or not in a city
+    uint64_t last = changed_at > moved_at ? changed_at : moved_at; if (port_input_ns > last) last = port_input_ns;
+    int resting = fixed < 0 && rest > 0 && now - last > 1000000000u;
+    double rate = fixed >= 0 ? fixed : resting ? fmin(rest, limit) : fmin(now - moved_at < 300000000u ? fmax(limit, 60) : limit, top);
     static double was; if (rate != was && port_trace("pace")) port_log("frame limit %.1f from frame %u", rate, port_frames); was = rate;
     port_pace_period = rate > 0 ? 1e9 / rate : 0; if (rate <= 0) { back = now; return; }
-    uint64_t per = (uint64_t)(1e9 / rate); if (now < next) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); next += per; } else next = now + per;
+    uint64_t per = (uint64_t)(1e9 / rate);
+    if (now >= next) next = now + per;
+    else if (resting && port_wait_event((next - now) / 1e9)) next = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);      // input: on at once, at the full rate
+    else { if (!resting) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); } next += per; }
     back = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 static void m_dev_Present(void) { void *h = this_host(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
