@@ -2,6 +2,10 @@
 // A guest object is { vtable, kind, 64-bit host pointer }; reference counts are mtld3d's own.
 #include <pthread.h>
 #include <time.h>
+#include <execinfo.h>
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include "port.h"
 void *Direct3DCreate9(uint32_t sdk);
 int32_t mtld3d_set_lock_memory_source(void *(*reserve)(void *, size_t, size_t), void *user);
@@ -21,24 +25,25 @@ static void m_QueryInterface(void); static void m_AddRef(void); static void m_Re
 
 // ---- wrappers, found again by host pointer so the game sees one object per object
 static uint32_t vtables[K_count]; enum { NB = 1 << 16 };
-typedef struct node { struct node *next; void *host; uint32_t guest; int kind; } node_t;
+typedef struct node { struct node *next; void *host; uint32_t guest; int kind; uint64_t bytes; int pool; void *who[10]; } node_t;
 static node_t *bucket[NB]; static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static node_t **slot_of(void *h) { return &bucket[(uintptr_t)h * 0x9E3779B97F4A7C15ull >> 48]; }
+static void lock_count(node_t *n, int sign);
 static uint32_t wrap(void *host, int kind) {
     if (!host) return 0;
     pthread_mutex_lock(&mx); node_t *n = *slot_of(host); while (n && n->host != host) n = n->next;
     if (!n || n->kind != kind) {                         // new, or an address reused by another kind of object
         if (!vtables[kind]) vtables[kind] = hle_com_vtable(V_all[kind]);
         uint32_t g = hle_va(hle_alloc(16)); MEM32(g) = vtables[kind]; MEM32(g + 4) = (uint32_t)kind; *(void **)hle_ptr(g + 8) = host;
-        if (!n) { n = malloc(sizeof *n); n->host = host; n->next = *slot_of(host); *slot_of(host) = n; }
-        n->guest = g; n->kind = kind;
+        if (!n) { n = malloc(sizeof *n); n->host = host; n->next = *slot_of(host); *slot_of(host) = n; } else lock_count(n, -1);
+        n->guest = g; n->kind = kind; lock_count(n, 1);
     }
     uint32_t g = n->guest; pthread_mutex_unlock(&mx); return g;
 }
 static void m_AddRef(void) { void *h = this_host(); RET(((uint32_t (*)(void *))VT(h, 1))(h), 1); }
 static void m_Release(void) {
     uint32_t g = A32(0); void *h = host_of(g); uint32_t r = ((uint32_t (*)(void *))VT(h, 2))(h);
-    if (!r) { pthread_mutex_lock(&mx); node_t **p = slot_of(h); while (*p && (*p)->host != h) p = &(*p)->next; if (*p && (*p)->guest == g) { node_t *d = *p; *p = d->next; free(d); hle_free(hle_ptr(g)); } pthread_mutex_unlock(&mx); }
+    if (!r) { pthread_mutex_lock(&mx); node_t **p = slot_of(h); while (*p && (*p)->host != h) p = &(*p)->next; if (*p && (*p)->guest == g) { node_t *d = *p; *p = d->next; lock_count(d, -1); free(d); hle_free(hle_ptr(g)); } pthread_mutex_unlock(&mx); }
     RET(r, 1);
 }
 static int tex_kind(void *o) { if (!o) return K_tex; uint32_t t = ((uint32_t (*)(void *))VT(o, 10))(o); return t == 4 ? K_voltex : t == 5 ? K_cube : K_tex; }   // GetType
@@ -143,8 +148,9 @@ static void shoot(void *dev, uint32_t frame, int secs) {
     }
     if (cp) ((uint32_t (*)(void *))VT(cp, 2))(cp); ((uint32_t (*)(void *))VT(bb, 2))(bb);
 }
+static void lock_census(void);
 void port_frame(void *dev) {
-    port_count_frame();
+    port_count_frame(); if (port_trace("lockmem")) lock_census();
     static const char *e = (const char *)1; if (e == (const char *)1) e = getenv("SHOT");
     static uint64_t taken;                      // the timed entries done, by position
     int i = 0; for (const char *p = e; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL, i++) {
@@ -155,11 +161,111 @@ void port_frame(void *dev) {
     if (port_frames == 1) port_log("first frame presented"); else if (port_trace("frames") && port_frames % 60 == 0) { static uint64_t was; uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (!was) was = t; static uint64_t cpu; uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); port_log("frame %u: %.2f s since the last line, %.2f s of it busy", port_frames, (double)(t - was) / 1e9, (double)(c - cpu) / 1e9); was = t; cpu = c; }
 }
 
-// ---- start: Lock memory is taken from 0x80000000 up, which nothing else in this process uses
+// ---- TRACE=lockmem: each reserve below, and after it and every 30 s the live resources by kind and pool (bytes worked out
+// from their descriptions when first wrapped), the paths that made the most buffers still alive, how the pages of the
+// Lock memory window above 2 GB stand and how much the game holds below 2 GB
+static uint64_t lock_at = 0x80000000u, low_at = 0x7F000000u; static volatile int lock_grew;
+enum { ANY_LO = 0x10000000u };       // where the game's reservations at any address start (guest_mem.c)
+static uint64_t game_holds(uint32_t below, uint32_t *top, int *regions) {         // the game's reservations from ANY_LO up to below
+    uint64_t held = 0; *top = ANY_LO; *regions = 0;
+    for (mach_vm_address_t r = ADDR(ANY_LO); r < ADDR(below); ) {
+        mach_vm_size_t sz; vm_region_basic_info_data_64_t bi; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t on;
+        if (mach_vm_region(mach_task_self(), &r, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &c, &on) != KERN_SUCCESS || r >= ADDR(below)) break;
+        if (bi.protection != VM_PROT_NONE) { uint64_t s0 = r < ADDR(ANY_LO) ? ADDR(ANY_LO) : r, e = r + sz < ADDR(below) ? r + sz : ADDR(below); held += e - s0; *top = (uint32_t)(e - ADDR(0)); ++*regions; }
+        r += sz;
+    }
+    return held;
+}
+static struct { uint64_t n[4], bytes[4], made, gone; } live[K_count];
+static uint64_t fmt_bytes(uint32_t f, uint64_t w, uint64_t h, uint64_t d) {
+    if (f >= 0x31545844 && f <= 0x35545844 && (f & 0xFFFFFF) == 0x545844) return ((w + 3) / 4) * ((h + 3) / 4) * d * (f == 0x31545844 ? 8 : 16);   // DXT1-5
+    int b = f == 28 || f == 50 || f == 41 ? 1 : (f >= 23 && f <= 26) || f == 51 || f == 60 || f == 80 || f == 81 || f == 111 ? 2 : f == 36 || f == 113 || f == 115 ? 8 : f == 116 ? 16 : 4;
+    return w * h * d * b;
+}
+static void lock_count(node_t *n, int sign) {
+    if (!port_trace("lockmem")) return;
+    int k = n->kind; void *o = n->host;
+    if (sign > 0) {
+        uint32_t d[8] = { 0 }; n->bytes = 0; n->pool = 0;
+        if (k == K_tex || k == K_cube || k == K_voltex) {
+            uint32_t levels = ((uint32_t (*)(void *))VT(o, 13))(o);
+            for (uint32_t l = 0; l < levels; l++) {
+                memset(d, 0, sizeof d); ((uint32_t (*)(void *, uint32_t, void *))VT(o, 17))(o, l, d);
+                n->bytes += k == K_voltex ? fmt_bytes(d[0], d[4], d[5], d[6]) : fmt_bytes(d[0], d[6], d[7], 1) * (k == K_cube ? 6 : 1);
+            }
+            n->pool = d[3] & 3;
+        } else if (k == K_vb || k == K_ib) { ((uint32_t (*)(void *, void *))VT(o, 13))(o, d); n->bytes = d[4]; n->pool = d[3] & 3; }
+        else if (k == K_surf) { ((uint32_t (*)(void *, void *))VT(o, 12))(o, d); n->bytes = fmt_bytes(d[0], d[6], d[7], 1); n->pool = d[3] & 3; }
+        memset(n->who, 0, sizeof n->who);
+        if (k == K_vb || k == K_ib || k == K_tex) { void *f[13]; int m = backtrace(f, 13); for (int i = 3; i < m; i++) n->who[i - 3] = f[i]; }
+        live[k].made++;
+    } else live[k].gone++;
+    live[k].n[n->pool] += sign; live[k].bytes[n->pool] += sign * n->bytes;
+}
+static void lock_census(void) {
+    static double next; int grew = lock_grew; if (!grew && port_seconds() < next) return;
+    lock_grew = 0; next = port_seconds() + 30;
+    enum { CHUNK = 4096 }; static int d[CHUNK]; uint64_t used = 0, reusable = 0, none = 0, ps = vm_page_size, len = lock_at - 0x80000000u;
+    for (uint64_t off = 0; off < len; ) {
+        mach_vm_size_t n = (len - off) / ps < CHUNK ? (len - off) / ps : CHUNK;
+        if (mach_vm_page_range_query(mach_task_self(), (mach_vm_address_t)ADDR(0x80000000u) + off, n * ps, (mach_vm_address_t)d, &n) != KERN_SUCCESS || !n) break;
+        for (mach_vm_size_t i = 0; i < n; i++) if (d[i] & VM_PAGE_QUERY_PAGE_REUSABLE) reusable += ps; else if (d[i] & (VM_PAGE_QUERY_PAGE_PRESENT | VM_PAGE_QUERY_PAGE_PAGED_OUT)) used += ps; else none += ps;
+        off += n * ps;
+    }
+    char s[1500]; int at = 0; static const char *name[K_count] = { "d3d", "dev", "tex", "voltex", "vol", "cube", "surf", "vb", "ib", "vs", "ps", "sb", "query", "decl", "swap" };
+    pthread_mutex_lock(&mx);
+    for (int k = 0; k < K_count; k++) {
+        uint64_t n = live[k].n[0] + live[k].n[1] + live[k].n[2] + live[k].n[3]; if (!n && !live[k].gone) continue;
+        at += snprintf(s + at, sizeof s - at, "; %s %llu (+%llu -%llu)", name[k], n, live[k].made, live[k].gone);
+        for (int p = 0; p < 4; p++) if (live[k].n[p]) at += snprintf(s + at, sizeof s - at, " %c %llu/%.1f MB", "DMSX"[p], live[k].n[p], live[k].bytes[p] / 1048576.0);
+        live[k].made = live[k].gone = 0;
+    }
+    enum { NW = 4096 }; static struct { void **who; int kind; uint64_t n, bytes; } w[NW]; memset(w, 0, sizeof w);   // live buffers by the path that made them
+    for (int b = 0; b < NB; b++) for (node_t *x = bucket[b]; x; x = x->next) {
+        if (x->kind != K_vb && x->kind != K_ib && x->kind != K_tex) continue;
+        uint64_t h = x->kind; for (int i = 0; i < 10; i++) h = (h ^ (uint64_t)x->who[i]) * 0x100000001B3ull;
+        for (uint64_t j = h % NW; ; j = (j + 1) % NW) if (!w[j].who || (w[j].kind == x->kind && !memcmp(w[j].who, x->who, sizeof x->who))) { w[j].who = x->who; w[j].kind = x->kind; w[j].n++; w[j].bytes += x->bytes; break; }
+    }
+    pthread_mutex_unlock(&mx);
+    for (int top = 0; top < 8; top++) {
+        int best = -1; for (int j = 0; j < NW; j++) if (w[j].n && (best < 0 || w[j].n > w[best].n)) best = j;
+        if (best < 0) break;
+        char p[600]; int q = 0; Dl_info di;
+        for (int i = 0; i < 10 && w[best].who[i]; i++) if (dladdr(w[best].who[i], &di) && di.dli_sname && !strncmp(di.dli_sname, "sub_", 4)) q += snprintf(p + q, sizeof p - q, " %s", di.dli_sname + 4);
+        port_log("lock memory: %s %llu live, %.1f MB, made from%s", name[w[best].kind], w[best].n, w[best].bytes / 1048576.0, q ? p : " ?");
+        w[best].n = 0;
+    }
+    uint32_t top; int regions; uint64_t low = game_holds(low_at, &top, &regions);
+    port_log("lock memory at %.1f s, frame %u%s: %llu MB above 2 GB, %u MB below; above, pages %.0f MB in use, %.0f MB reusable, %.0f MB untouched; the game holds %llu MB below 2 GB in %d regions, up to %08X%s",
+             port_seconds(), port_frames, grew ? " (grew)" : "", len >> 20, (0x7F000000u - (uint32_t)low_at) >> 20, used / 1048576.0, reusable / 1048576.0, none / 1048576.0, low >> 20, regions, top, s);
+}
+
+// ---- start: the memory behind Lock pointers. mtld3d asks for it in powers of two of 16 MB or more, aligned to their size, and
+// never gives it back, though it reuses what it frees. It pads every buffer to whole 16 KB pages, so the thousands of small
+// buffers of a shower or a wave of fires in a big city take over 600 MB at once (docs/playable-results.md). It comes first
+// from 0x80000000 up to 0xFF000000, which nothing else in this process uses, then from 0x7F000000 down, the top of the game's
+// own 2 GB, while LOW_KEEP of it stays free for the game. Without it, a create fails and the game stops with "Ran out of
+// memory", or a Lock aborts the process inside mtld3d. LOCK_HIGH_MB=n takes only n MB above 2 GB, to test the rest.
+enum { HIGH_END = 0xFF000000u, LOW_KEEP = 512u << 20 };
 static void *reserve(void *u, size_t len, size_t align) {
-    static uint64_t at = 0x80000000u; uint64_t a = (at + align - 1) & ~(uint64_t)(align - 1);
-    if (a + len > 0xF0000000u || hle_vm_reserve((uint32_t)a, (uint32_t)len) != a) { port_log("no room for %zu MB of Lock memory", len >> 20); return NULL; }
-    at = a + len; return (void *)ADDR((uint32_t)a);
+    static uint64_t end; if (!end) { const char *e = getenv("LOCK_HIGH_MB"); end = e ? 0x80000000u + ((uint64_t)atoi(e) << 20) : HIGH_END; if (end > HIGH_END) end = HIGH_END; }
+    uint64_t a = (lock_at + align - 1) & ~(uint64_t)(align - 1);
+    if (a + len <= end && hle_vm_reserve((uint32_t)a, (uint32_t)len) == a) {
+        lock_at = a + len; lock_grew = 1;
+        if (port_trace("lockmem")) port_log("lock memory: %zu MB more at %.1f s, frame %u, %llu MB above 2 GB", len >> 20, port_seconds(), port_frames, (lock_at - 0x80000000u) >> 20);
+        return (void *)ADDR((uint32_t)a);
+    }
+    uint32_t top; int regions; uint64_t held = game_holds((uint32_t)low_at, &top, &regions), b = (low_at - len) & ~(uint64_t)(align - 1);
+    uint64_t free_after = b - ANY_LO > held ? b - ANY_LO - held : 0;                             // what the game could still reserve
+    if (b >= top && free_after >= LOW_KEEP && hle_vm_reserve((uint32_t)b, (uint32_t)len) == b) {
+        low_at = b; lock_grew = 1;
+        port_log("lock memory: %zu MB more below 2 GB at %08llX, %.1f s, frame %u: %llu MB above, %llu MB below; the game holds %llu MB below 2 GB up to %08X, %llu MB left free to it",
+                 len >> 20, b, port_seconds(), port_frames, (lock_at - 0x80000000u) >> 20, (0x7F000000u - low_at) >> 20, held >> 20, top, free_after >> 20);
+        return (void *)ADDR((uint32_t)b);
+    }
+    port_log("no room for %zu MB of Lock memory: %llu MB above 2 GB, %llu MB below; the game holds %llu MB below 2 GB in %d regions up to %08X, %llu MB would be left to it",
+             len >> 20, (lock_at - 0x80000000u) >> 20, (0x7F000000u - low_at) >> 20, held >> 20, regions, top, free_after >> 20);
+    return NULL;
 }
 static void k_Direct3DCreate9(void) { void *d = Direct3DCreate9(A32(0)); port_log("Direct3DCreate9(%u) -> %s", A32(0), d ? "ok" : "failed"); RET(wrap(d, K_d3d), 1); }
 static void k_zero1(void) { RET(0, 1); } static void k_zero2(void) { RET(0, 2); }
