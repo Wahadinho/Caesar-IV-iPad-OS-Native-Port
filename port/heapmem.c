@@ -35,13 +35,60 @@ static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static __thread int64_t tl_blocks, tl_bytes;     // made less freed on this thread, for what one search leaves behind
 // TGoalPathToMapEdge's slot 16 (0x743D10, its table at 0xA68164): the route search a person leaving the city starts. In Roma
 // et Nero at Fast its nodes are most of the growth; this counts, by what it returns, the blocks each call leaves behind
-// (returning 2, about 33 of 48 bytes, most of them for good).
+// (returning 2, a step: about 33 nodes of 48 bytes, kept until the search ends). See tools/patch_game.py, 0x6EEC80.
 enum { EDGE_SLOT = 0xA681A4, EDGE_SEARCH = 0x743D10 };
 static struct { int64_t calls, blocks, bytes; } edge[8];
+static const char *class_of(uint32_t obj) {          // the class name from the object's table, as the game's RTTI gives it
+    uint32_t vt = obj >= 0x10000 ? MEM32(obj) : 0, col = vt > 0x991000 && vt < 0xB90000 ? MEM32(vt - 4) : 0, td = col > 0x991000 && col < 0xB90000 ? MEM32(col + 12) : 0;
+    return td > 0x991000 && td < 0xD2B000 ? (const char *)hle_ptr(td + 8) : "?";
+}
+// Its destructor (slot 0, 0x513D70, then the path goal's 0x889B40) does not delete the search at +0x10; only Process and
+// Terminate do. This counts the goals destroyed while they still hold one, and the nodes that go with it.
+enum { EDGE_DTOR_SLOT = 0xA68164, EDGE_DTOR = 0x513D70 };
+static struct { int64_t goals, held, nodes; } edge_dtor;
+static void edge_gone(void) {
+    uint32_t goal = g_ecx, f = MEM32(goal + 0x10), map_edge = f && !strcmp(class_of(f), ".?AVTMapEdgePathFinder@@");
+    pthread_mutex_lock(&mx); edge_dtor.goals++; if (f) edge_dtor.held++; if (map_edge) edge_dtor.nodes += MEM32(f + 0x44); pthread_mutex_unlock(&mx);
+    recomp_lookup(EDGE_DTOR)();
+}
+// The live map-edge searches (TMapEdgePathFinder, table 0xA71D3C, its destructor in slot 0 0x54B3B0): how many, how many nodes
+// each holds, and how many steps each has taken. A search is entered at its first step and leaves when it is deleted.
+enum { FINDER_DTOR_SLOT = 0xA71D3C, FINDER_DTOR = 0x54B3B0, NF = 1 << 16 };
+static struct { uint32_t at, goal, steps, nodes, done; int16_t x0, y0, x, y; double born, last; } fd[NF]; static int nfd;
+static uint32_t map_size;                               // the search's map side, [[finder + 0x30] + 0x18]; the edge test (0x6EEB90) wants x or y at 0 or side - 1
+static int fd_slot(uint32_t at) { uint32_t h = (at >> 4) * 2654435761u >> 16; for (int k = 0; k < NF; k++, h = (h + 1) & (NF - 1)) if (fd[h].at == at || !fd[h].at) return (int)h; return -1; }
+static void finder_gone(void) {
+    uint32_t f = g_ecx; pthread_mutex_lock(&mx);
+    int h = fd_slot(f); if (h >= 0 && fd[h].at == f) {          // remove, and move later entries of the same run back
+        fd[h].at = 0; nfd--;
+        for (int k = (h + 1) & (NF - 1); fd[k].at; k = (k + 1) & (NF - 1)) { typeof(fd[0]) e = fd[k]; fd[k].at = 0; int j = fd_slot(e.at); fd[j] = e; }
+    }
+    pthread_mutex_unlock(&mx);
+    recomp_lookup(FINDER_DTOR)();
+}
 static void edge_search(void) {
+    uint32_t goal = g_ecx, obj = MEM32(goal + 0x10);
     int64_t b0 = tl_blocks, y0 = tl_bytes; recomp_lookup(EDGE_SEARCH)();
     int r = g_eax < 7 ? (int)g_eax : 7;
-    pthread_mutex_lock(&mx); edge[r].calls++; edge[r].blocks += tl_blocks - b0; edge[r].bytes += tl_bytes - y0; pthread_mutex_unlock(&mx);
+    pthread_mutex_lock(&mx); edge[r].calls++; edge[r].blocks += tl_blocks - b0; edge[r].bytes += tl_bytes - y0;
+    pthread_mutex_unlock(&mx);
+    if (obj && MEM32(obj) == 0xA71D3C) {
+        pthread_mutex_lock(&mx); int h = fd_slot(obj);
+        // +0xC8 holds a copy of the node a step ended on (map-edge slot 4, 0x6EEC80): x and y are its words at +0x10 and +0x12
+        int16_t x = (int16_t)MEM16(obj + 0xD8), y = (int16_t)MEM16(obj + 0xDA); double age = 0;
+        if (h >= 0) { if (!fd[h].at) fd[h].at = obj, fd[h].born = port_seconds(), fd[h].steps = 0, fd[h].x0 = x, fd[h].y0 = y, nfd++; fd[h].goal = goal; fd[h].steps++; fd[h].nodes = MEM32(obj + 0x44); fd[h].last = port_seconds(); fd[h].done = r != 2; fd[h].x = x; fd[h].y = y; age = fd[h].last - fd[h].born; }
+        if (!map_size && MEM32(obj + 0x30)) map_size = MEM32(MEM32(obj + 0x30) + 0x18);
+        // the person behind a failed search (goal + 0x14), and how often that person has failed: a walk searches up to three times
+        static struct { uint32_t unit, fails; } fu[4096]; static int units, repeats; uint32_t unit = MEM32(goal + 0x14), nth = 0;
+        if (r == 1 && unit) { uint32_t k = (unit >> 3) * 2654435761u >> 20; for (int i = 0; i < 4096; i++, k = (k + 1) & 4095)
+            if (fu[k].unit == unit || !fu[k].unit) { if (!fu[k].unit) fu[k].unit = unit, units++; nth = ++fu[k].fails; if (nth == 2) repeats++; break; } }
+        static int ended[2]; int say = r < 2 && (ended[r] < 25 || (r == 1 && nth >= 2 && ended[r] < 60)) && ++ended[r];
+        int again = r == 1 && nth >= 2 && ended[1] <= 60, n_units = units, n_repeats = repeats;
+        uint32_t steps = h >= 0 ? fd[h].steps : 0, n = MEM32(obj + 0x44);
+        pthread_mutex_unlock(&mx);
+        if (again) port_log("heap map-edge search failed again for person %08X (%s): failure %u; %d people have failed, %d of them more than once", unit, class_of(unit), nth, n_units, n_repeats);
+        if (say) port_log("heap map-edge search %s after %u steps, %.0f s: %u nodes, ended at %d,%d (map side %u); person %08X %s", r ? "failed" : "found the edge", steps, age, n, x, y, map_size, unit, class_of(unit));
+    }
 }
 
 static uint32_t class_size(int c) { if (c < 7) return 32u + 16u * (uint32_t)c; int k = c - 7; uint32_t p = 128u << (k / 4); return p + p / 4u * (uint32_t)(k % 4 + 1); }
@@ -101,6 +148,25 @@ static void dump(void) {
              now, blocks, (small + cls[NCLASS].bytes) / 1048576.0, small / 1048576.0, carved / 1048576.0, cls[NCLASS].bytes / 1048576.0, cls[NCLASS].live, vbytes / 1048576.0, nreg, S[0].live / 1048576.0, ns, calls_made, calls_gone);
     calls_made = calls_gone = 0;
     for (int r = 0; r < 8; r++) if (edge[r].calls) port_log("heap map-edge searches returning %d: %lld, leaving %+lld blocks, %+.1f MB", r, edge[r].calls, edge[r].blocks, edge[r].bytes / 1048576.0);
+    if (nfd) {
+        int64_t sum = 0, done_n = 0, idle_n = 0; uint32_t mx_n = 0, mx_steps = 0; int hist[6] = { 0 }, done = 0, idle = 0; double oldest = 0, t = port_seconds();
+        for (int k = 0; k < NF; k++) if (fd[k].at) {
+            uint32_t n = fd[k].nodes; sum += n; if (fd[k].done) done++, done_n += n; else if (t - fd[k].last > 10) idle++, idle_n += n; if (n > mx_n) mx_n = n; if (fd[k].steps > mx_steps) mx_steps = fd[k].steps; if (t - fd[k].born > oldest) oldest = t - fd[k].born;
+            hist[n < 1000 ? 0 : n < 5000 ? 1 : n < 20000 ? 2 : n < 50000 ? 3 : n < 100000 ? 4 : 5]++;
+        }
+        port_log("heap map-edge searches alive: %d, %lld nodes (%.1f MB), the largest %u nodes, the most steps %u, the oldest %.0f s; by nodes <1k %d, <5k %d, <20k %d, <50k %d, <100k %d, more %d;"
+                 " %d finished (%.1f MB), %d with no step for 10 s (%.1f MB)", nfd, sum, sum * 48 / 1048576.0, mx_n, mx_steps, oldest, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5],
+                 done, done_n * 48 / 1048576.0, idle, idle_n * 48 / 1048576.0);
+        for (int big = 0; big < 4; big++) {                 // where the four largest are: their first step's end, their latest, and the nearest edge
+            int b = -1; for (int k = 0; k < NF; k++) if (fd[k].at && !fd[k].done && fd[k].nodes > (b < 0 ? 0 : fd[b].nodes) && !(fd[k].steps & 0x80000000u)) b = k;
+            if (b < 0) break; fd[b].steps |= 0x80000000u;
+            int s = (int)map_size - 1, e0 = fd[b].x0 < fd[b].y0 ? fd[b].x0 : fd[b].y0, e1 = s - (fd[b].x0 > fd[b].y0 ? fd[b].x0 : fd[b].y0);
+            port_log("heap map-edge search %08X: %u nodes, %u steps, %.0f s; began near %d,%d (%d from an edge), now at %d,%d; map side %u", fd[b].at, fd[b].nodes, fd[b].steps & 0x7FFFFFFFu,
+                     t - fd[b].born, fd[b].x0, fd[b].y0, e0 < e1 ? e0 : e1, fd[b].x, fd[b].y, map_size);
+        }
+        for (int k = 0; k < NF; k++) fd[k].steps &= 0x7FFFFFFFu;
+    }
+    if (edge_dtor.goals) port_log("heap map-edge goals destroyed: %lld, %lld of them still holding a search, with %lld nodes (%.1f MB) in theirs", edge_dtor.goals, edge_dtor.held, edge_dtor.nodes, edge_dtor.nodes * 48 / 1048576.0);
     int used[NCLASS] = { 0 };
     for (int top = 0; top < 8; top++) {
         int best = -1; for (int c = 0; c < NCLASS; c++) if (!used[c] && cls[c].peak && (best < 0 || cls[c].peak * (int64_t)class_size(c) > cls[best].peak * (int64_t)class_size(best))) best = c;
@@ -129,7 +195,9 @@ static void *dumper(void *x) {
     (void)x;
     for (;;) {
         sleep(60);
-        static int hooked; if (!hooked && MEM32(EDGE_SLOT) == EDGE_SEARCH) MEM32(EDGE_SLOT) = hle_resolve("heapmem::edge"), hooked = 1;   // the game is loaded by now
+        static int hooked; if (!hooked && MEM32(EDGE_SLOT) == EDGE_SEARCH && MEM32(EDGE_DTOR_SLOT) == EDGE_DTOR && MEM32(FINDER_DTOR_SLOT) == FINDER_DTOR)   // the game is loaded by now
+            MEM32(EDGE_SLOT) = hle_resolve("heapmem::edge"), MEM32(EDGE_DTOR_SLOT) = hle_resolve("heapmem::edge_gone"),
+            MEM32(FINDER_DTOR_SLOT) = hle_resolve("heapmem::finder_gone"), hooked = 1;
         dump();
     }
     return NULL;
@@ -166,8 +234,8 @@ static const recomp_func_t F[] = { w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, 
 _Static_assert(sizeof F / sizeof *F == NW, "one wrapper per import");
 __attribute__((constructor)) static void heapmem_init(void) {
     if (!port_trace("heapmem")) return;
-    static win32hle_shim t[NW + 2]; for (int i = 0; i < NW; i++) t[i].name = W[i].name, t[i].fn = F[i];
-    t[NW].name = "heapmem::edge", t[NW].fn = edge_search;
+    static win32hle_shim t[NW + 4]; for (int i = 0; i < NW; i++) t[i].name = W[i].name, t[i].fn = F[i];
+    t[NW].name = "heapmem::edge", t[NW].fn = edge_search; t[NW + 1].name = "heapmem::edge_gone", t[NW + 1].fn = edge_gone; t[NW + 2].name = "heapmem::finder_gone", t[NW + 2].fn = finder_gone;
     void *lo = dlsym(RTLD_DEFAULT, "sub_00401000"); Dl_info d; unsigned long n = 0;
     if (lo && dladdr(lo, &d)) { uint8_t *text = getsegmentdata((const struct mach_header_64 *)d.dli_fbase, "__TEXT", &n); code_lo = (uintptr_t)lo; code_hi = (uintptr_t)text + n; }
     if (!code_hi) hle_fatal("heapmem: no translated code to walk");
