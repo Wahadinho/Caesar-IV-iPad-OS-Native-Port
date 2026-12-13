@@ -29,8 +29,8 @@
 //
 // Items (WALK_ITEMS, with WALK_VISIT): below a geometry entry, the attribute set (0x662C20) and its attributes fill an
 // item per view, the renderable's visit (0x666510, 0x666450, 0x6665D0) asks each view's camera whether it takes it,
-// and the emit (0x6662B0) sets its world matrix, distance to the camera and instancing key, finds its bucket (still
-// the game's, 0x665F10 and 0x6661B0), picks its two nearest point lights (0x6A2B90) and adds it to the bucket.
+// and the emit (0x6662B0) sets its world matrix, distance to the camera and instancing key, finds its bucket (the
+// game's, 0x665F10 and 0x6661B0, the first time in a walk), picks its two nearest point lights (0x6A2B90) and adds it to the bucket.
 #include "port.h"
 #include <time.h>
 #pragma clang fp contract(off)              // the game's sums are separate multiplies and adds: no fused ones here
@@ -375,6 +375,36 @@ static void light_pick(uint32_t it, uint32_t bucket, uint32_t bounds) {
     }
     MEM16(it + 2) = (uint16_t)(si << 4 | bi);
 }
+// Buckets (0x665F10 opaque, 0x6661B0 transparent): a layer from (priority, layer key) through a one-entry cache and a
+// hash map, then the bucket for the light scope's hash from that layer's hash map, numbered on first use in a walk.
+// Found again in the same walk, a bucket needs no change to the game's state but the layer cache, unless a map is
+// growing (0x628950 moves part of it at each call then), so those are remembered here: layer and bucket numbers.
+static uint32_t memo_gen;
+static uint64_t memo_hits, memo_misses;
+static struct memo { uint32_t gen, list, key, hash, li, gi; } memo[4096];
+static int map_idle(uint32_t m) { return MEM32(m + 0x24) > (MEM32(m + 0xC) >> 2); }
+static uint32_t bucket_of(uint32_t list, uint32_t layer, uint32_t prio, uint32_t lights, uint32_t rt, int transparent) {
+    uint32_t key = prio << 16 | layer, lt = MEM32(lights + 0x2C);
+    uint32_t hash = lt == 0xFFFFFFFFu ? 0x811C9DC5u : MEM32(MEM32(lights + 0x28) + 16 * lt);
+    uint32_t h = list * 0x9E3779B1u ^ key * 0x85EBCA6Bu ^ hash * 0xC2B2AE35u;
+    struct memo *e = &memo[(h ^ h >> 15 ^ h >> 27) & 4095];
+    if (e->gen == memo_gen && e->list == list && e->key == key && e->hash == hash) {
+        int cached = MEM32(list + 0x24) == key;
+        uint32_t rec = MEM32(list + 0x14) + 0x2C * e->li;
+        if ((cached || map_idle(list + 0x2C)) && map_idle(rec + 4)) {
+            if (!cached) MEM32(list + 0x24) = key, MEM32(list + 0x28) = e->li;
+            memo_hits++;
+            return MEM32(MEM32(list + 4) + 12 * e->li) + 64 * e->gi;
+        }
+    }
+    memo_misses++;
+    uint32_t g = gcall4(transparent ? sub_006661B0 : sub_00665F10, list, 4, layer, prio, lights, rt);
+    uint32_t li = MEM32(list + 0x28);
+    *e = (struct memo){ memo_gen, list, key, hash, li, (g - MEM32(MEM32(list + 4) + 12 * li)) / 64 };
+    return g;
+}
+static int new_walk(void) { memo_gen++; return 0; }     // 0x5CF1D0: each view's buckets are numbered afresh
+
 static void emit(uint32_t vis, uint32_t view) {            // 0x6662B0
     uint32_t it = MEM32(view);
     if (!it || !MEM32(it + 0x10)) return;
@@ -389,9 +419,8 @@ static void emit(uint32_t vis, uint32_t view) {            // 0x6662B0
     for (int i = 0; i < 4; i++) MEM32(it + 0x18 + 4 * i) = MEM32(key + 4 * i);
     uint32_t fl = MEM32(vis + 0xB0), prio = MEM16(it), rt = stop(vis + 0xC8);
     uint32_t layer = MEM16(MEM32(vis + 0xB8) + 2 * MEM32(vis + 0xBC));
-    uint32_t bucket = fl && (MEM32(fl + 0x44) >> 2 & 1)
-        ? gcall4(sub_006661B0, view + 0xC4, 4, layer, prio, view + 0x14, rt)      // transparent
-        : gcall4(sub_00665F10, view + 0x48, 4, layer, prio, view + 0x14, rt);
+    int tr = fl && (MEM32(fl + 0x44) >> 2 & 1);
+    uint32_t bucket = bucket_of(view + (tr ? 0xC4 : 0x48), layer, prio, view + 0x14, rt, tr);
     light_pick(it, bucket, stop(vis + 0x171C));
     uint32_t v = bucket + 0x2C, b = MEM32(v + 4), e = MEM32(v + 8);              // 0x663920: added to the bucket
     if (b && (e - b) / 4 < (MEM32(v + 0xC) - b) / 4) {
@@ -580,8 +609,8 @@ static void frame_done(void) {
     port_log("walk, frame %u: %.0f cells, %.0f object ranges, %.0f objects, %.0f items emitted (%.0f under a skeleton), %.0f handed over in %.0f groups: %.1f%% the same at the same place, %.1f%% somewhere",
              port_frames, sum.cells / n, sum.vgroups / n, sum.objects / n, sum.pushes / n, sum.animated / n, sum.items / n, sum.groups / n,
              sum.items ? 100.0 * sum.same_place / sum.items : 0, sum.items ? 100.0 * sum.same_any / sum.items : 0);
-    if (cull_mode || visit_mode) port_log("walk, frame %u: culling: %.0f tests a frame ours, %.0f the game's; %llu differed so far; %.0f visits ours, %.0f items", port_frames, cull_ours / n, cull_game / n, (unsigned long long)cull_differ, visits_ours / n, items_ours / n);
-    cull_ours = cull_game = visits_ours = items_ours = 0;
+    if (cull_mode || visit_mode) port_log("walk, frame %u: culling: %.0f tests a frame ours, %.0f the game's; %llu differed so far; %.0f visits ours, %.0f items, buckets %.0f remembered %.0f the game's", port_frames, cull_ours / n, cull_game / n, (unsigned long long)cull_differ, visits_ours / n, items_ours / n, memo_hits / n, memo_misses / n);
+    cull_ours = cull_game = visits_ours = items_ours = memo_hits = memo_misses = 0;
     memset(&sum, 0, sizeof sum); frames_summed = 0;
 }
 
@@ -620,6 +649,6 @@ void port_walk_init(void) {
         port_hooks[HOOK_0066DB90] = hook_children;
         port_log("walk: our visits of groups, transforms, skeletal models and geometry nodes%s", visit_mode == 2 ? " on odd frames" : "");
         e = getenv("WALK_ITEMS");
-        if (e && atoi(e)) item_mode = 1, port_log("walk: our items");
+        if (e && atoi(e)) item_mode = 1, port_hooks[HOOK_005CF1D0] = new_walk, port_log("walk: our items");
     }
 }
