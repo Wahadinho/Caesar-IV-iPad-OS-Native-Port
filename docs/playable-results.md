@@ -25,8 +25,9 @@ Start it with `port/play.sh`.
 | "Best Graphics" preset | Draws the city with anti-aliasing and water reflections, at about 46 frames a second |
 | Game time | Follows the clock, not the frame rate: the same month is reached at 30 and at 60 frames a second |
 | Music in a city | Matches the game's own music file (waveform correlation 0.97, with city sounds mixed in) |
+| Played by hand in full screen, 3456x2234 (13 December) | Arretium from the start, about 19 minutes in the city, until the game wrote the campaign's next save, "Kingdom Tier2 Start". No crash or error, and 60 frames a second held: the slowest minute averaged 53 |
 
-The missions were started and played with scripted mouse clicks and keys, not by hand.
+Apart from the hand-played row, the missions were started and played with scripted mouse clicks and keys.
 
 Tests of the translation itself, on the faster build that is now played:
 
@@ -113,8 +114,7 @@ The gestures are in `port/trackpad.c`. They move the game's own camera, so its l
 ## Not checked
 
 - **The original game, side by side.** The pictures, the speed of game time and the course of a city haven't been compared. The original doesn't run on this Mac as it is, because Rosetta isn't installed.
-- **A whole mission**, from start to victory, and the campaign after it.
-- **Full screen with the faster build.** It worked before, and drawing at full size in a window works.
+- **The campaign after the first mission.** Arretium was played to its end (see Results), but no later mission was started.
 - **Battles.** Bandits were watched on their march to the city, but not in a fight.
 
 ## Known gaps
