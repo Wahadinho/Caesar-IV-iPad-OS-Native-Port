@@ -24,10 +24,20 @@ double port_pixels_per_point(NSScreen *s) {     // the panel's pixels in a point
     if (!s) return 1; int w, h; panel_of(s, &w, &h); double k = w / s.frame.size.width; return k > 0 ? k : 1;
 }
 void port_screen_panel(int *w, int *h) { panel_of(port_game_screen(), w, h); }
-// The full screen area: the whole screen, less the band beside the notch, which macOS keeps out of full screen windows
+// The full screen area: the whole screen, less the band beside the notch, which macOS keeps out of full screen windows.
+// The band is the menu bar's height (33 points on a 16-inch MacBook Pro), a point more than the notch's safe area; with
+// the menu bar hidden on the desktop that height can't be read, so the size full screen really had is remembered.
+static NSString *full_key(NSScreen *s) { return [NSString stringWithFormat:@"FullScreenSize %@ %.0fx%.0f", s.localizedName, s.frame.size.width, s.frame.size.height]; }
+void port_full_screen_seen(NSSize points) {     // main.m, in full screen: the content's size
+    NSScreen *s = port_game_screen(); if (fabs(points.width - s.frame.size.width) > 1) return;      // not the whole width: not a real full screen
+    [NSUserDefaults.standardUserDefaults setObject:NSStringFromSize(points) forKey:full_key(s)];
+}
 void port_best_size(int *w, int *h) {
     NSScreen *s = port_game_screen(); double k = port_pixels_per_point(s); NSEdgeInsets i = s.safeAreaInsets;
-    *w = (int)lround((s.frame.size.width - i.left - i.right) * k), *h = (int)lround((s.frame.size.height - i.top - i.bottom) * k);
+    NSString *seen = [NSUserDefaults.standardUserDefaults stringForKey:full_key(s)]; NSSize z = seen ? NSSizeFromString(seen) : NSZeroSize;
+    if (z.width > 0 && z.height > 0) { *w = (int)lround(z.width * k), *h = (int)lround(z.height * k); return; }
+    double top = i.top > 0 ? fmax(i.top, NSMaxY(s.frame) - NSMaxY(s.visibleFrame)) : 0;      // no notch: full screen hides the menu bar
+    *w = (int)lround((s.frame.size.width - i.left - i.right) * k), *h = (int)lround((s.frame.size.height - top - i.bottom) * k);
 }
 int port_screen_hz(void) { NSInteger r = port_game_screen().maximumFramesPerSecond; return r > 0 ? (int)r : 60; }
 
