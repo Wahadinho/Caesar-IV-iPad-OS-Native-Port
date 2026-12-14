@@ -371,11 +371,10 @@ At Normal speed, preparing a frame went from 63 to about 24 ms; the check runs s
 
 **Decision, 13 December.** The plan stops after stage 5. Roma et Nero is the worst case, not how the game is played; 60 frames a second there needs stages 6 and 7, weeks of work that would keep more cores busy, against the port's aim of quiet fans. Our own bounds (1 to 1.5 days for about 5 ms) and sort (about 2 ms) are dropped.
 
-**Wrap-up, still to do:**
-1. Main's memory fix (`d987995`) is merged into `stage5`; its three retranslated chunks (`recomp_0105.c`, `0112.c`, `0113.c`) and `C4l.exe` were copied from main's `work/lift`. Finish compiling them into `work/lift/fast` and `work/lift/mt` (step 3 of the build steps; for `mt` add `-DRECOMP_THREADS`), then build both binaries (`make -f port/Makefile`, and with `THREADS=1`).
-2. Checks with everything on: `alt` paused with `TRACE=walk` in two or three other cities or missions (every item the same); `WALK_CULL=check` at Normal speed (no differences); 20 minutes of Roma at Fast (no crash, memory about as on main, 1,057 MB).
-3. Switch the three on by default (`0` turns each off) and update `docs/playable-results.md`.
-4. Merge `stage5` into main. Main's translated code then needs the new `recomp_types.h` with 53 hooks: run `port/lift_cc.sh` for `fast` and `mt` there (everything recompiles, since the header changes), or copy the worktree's `work/lift/fast` and `work/lift/mt`, which match main after the merge. Rebuild `caesar4-mt`, the play build. Don't push without asking.
+**Wrap-up, 14 December.** Main's memory fix (`d987995`) merged in. Checks with the final build:
+- `alt` paused, with `TRACE=walk`: Caralis, Nicomedia, Burdigala and the campaign map, every item byte for byte as the game's (3,500, 15,000, 1,950 and 63 items a frame). At Normal speed, all our own code, with a camera drag: no crash, pictures normal.
+- 20 minutes of Roma et Nero at Fast with `TRACE=heapmem`: no crash; the game held 852 MB at 5 minutes, 885 at 10, 890 at 15 and 870 at 20 (main's run of 13 December: 929, about 1,060, 1,037 and 1,057). From minute 15 the game makes under one frame a second there, as in main's runs: the game's own simulation at Fast, item 8 of "What is left".
+- The three switches are on by default; `=0` gives back the game's own code for that part.
 
 **After that,** the work turns from speed to what is felt in play and in sharing: full screen and native resolutions, remappable hotkeys, the installer that builds from the player's own game, the Intel build, and a build from a fresh clone.
 

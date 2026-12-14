@@ -12,12 +12,14 @@
 // of the items handed to the draw loop are byte for byte the same as in the frame before, at the same place or
 // anywhere in that view.
 //
+// All three below are on unless their variable says otherwise: =0 gives the game's own code back.
+//
 // Culling (WALK_CULL): each node of the walk is tested against each view (0x5BE450: camera, node, plane mask), through
 // five virtual calls down to an SSE test of the node's box against the frustum's planes. Ours does the same sums in the
 // same order, in single precision without fused multiply-adds, so it decides bit for bit as the game does, for the
 // classes it knows: any other camera, node or box class, a node whose world or bounds are marked changed (the game
 // updates it first), or a camera whose frustum must be refreshed, goes the game's way. WALK_CULL=1 uses ours,
-// =alt ours every other frame (with TRACE=walk, paused frames then compare our walk's output with the game's, and the
+// =0 the game's, =alt ours every other frame (with TRACE=walk, paused frames then compare our walk's output with the game's, and the
 // first difference is logged), =check runs both at every test and logs any difference.
 //
 // Visits (WALK_VISIT): the visitor's functions for groups, transforms, skeletal models and geometry nodes (0x6618B0,
@@ -25,7 +27,7 @@
 // the game keeps it, in its stacks in game memory (view masks, world matrices, bounds, each view's plane masks and
 // light scopes), so a class we don't know goes through the game's own visit and comes back to ours for its children.
 // What lies below a geometry entry (attribute sets, renderables, the items and their buckets) is still the game's.
-// WALK_VISIT=1 uses ours, =alt ours every other frame (checked as for culling).
+// WALK_VISIT=1 uses ours, =0 the game's, =alt ours every other frame (checked as for culling).
 //
 // Items (WALK_ITEMS, with WALK_VISIT): below a geometry entry, the attribute set (0x662C20) and its attributes fill an
 // item per view, the renderable's visit (0x666510, 0x666450, 0x6665D0) asks each view's camera whether it takes it,
@@ -621,7 +623,7 @@ static int time_prepare(void) {
 }
 
 void port_walk_init(void) {
-    const char *e = getenv("WALK_CULL");
+    const char *e = getenv("WALK_CULL"); if (!e) e = "1";
     if (e) cull_mode = !strcmp(e, "alt") ? 2 : !strcmp(e, "check") ? 3 : atoi(e) ? 1 : 0;
     if (cull_mode) port_hooks[HOOK_005BE450] = hook_cull, port_log("walk: our culling%s", cull_mode == 2 ? " on odd frames" : cull_mode == 3 ? ", checked against the game's" : "");
     if ((tracing = port_trace("walk"))) {
@@ -641,14 +643,14 @@ void port_walk_init(void) {
         port_hooks[HOOK_0066DB90] = hook_children;
         port_log("walk: measuring the scene walk");
     }
-    e = getenv("WALK_VISIT");
+    e = getenv("WALK_VISIT"); if (!e) e = "1";
     if (e) visit_mode = !strcmp(e, "alt") ? 2 : atoi(e) ? 1 : 0;
     if (visit_mode) {
         port_hooks[HOOK_006618B0] = hook_group; port_hooks[HOOK_00661C40] = hook_transform;
         port_hooks[HOOK_00661B10] = hook_skeletal; port_hooks[HOOK_00661260] = hook_geometry;
         port_hooks[HOOK_0066DB90] = hook_children;
         port_log("walk: our visits of groups, transforms, skeletal models and geometry nodes%s", visit_mode == 2 ? " on odd frames" : "");
-        e = getenv("WALK_ITEMS");
-        if (e && atoi(e)) item_mode = 1, port_hooks[HOOK_005CF1D0] = new_walk, port_log("walk: our items");
+        e = getenv("WALK_ITEMS"); if (!e) e = "1";
+        if (atoi(e)) item_mode = 1, port_hooks[HOOK_005CF1D0] = new_walk, port_log("walk: our items");
     }
 }
