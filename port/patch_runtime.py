@@ -49,9 +49,26 @@ static inline __attribute__((const, always_inline)) struct recomp_machine *recom
 """
 # Game functions that host code does faster, entered as the translated function's first act: elsewhere the test
 # folds away. port/fast.c says what each does and how it was checked.
+# Hooks: game functions of the scene walk (stage 5, port/walk.c) that our own code can wrap or replace, each switched
+# on at run time through port_hooks[HOOK_<address>]. Off, a hook costs one load at the function's start. A hook is
+# called with the registers as at the start (g_ecx, g_esp at the return address) and returns 1 when it has done the
+# function itself (g_eax set, g_esp past the return address and whatever the function pops), or 0 to let it run.
+# To run the game's own function from inside its hook, set port_hook_pass and call it: that one entry runs as before.
+# Main thread only: port_hook_pass is shared. Adding an address here recompiles all translated code (port/lift_cc.sh).
+HOOKS = [0x005CEB70, 0x005D0000, 0x005CF1D0, 0x0065ECF0, 0x0065EAD0, 0x0065A470, 0x0066DB90, 0x00663920, 0x006662B0,
+         0x0065F200, 0x0063B1B0, 0x0063A280, 0x00666790, 0x0065C620, 0x005CFE50, 0x00606640, 0x0065ED80, 0x006618B0,
+         0x00661C40, 0x00661B10, 0x00661260, 0x00664730, 0x006619E0, 0x00666A60,
+         0x005BE450, 0x00606670, 0x00661520, 0x00661490, 0x00660590, 0x00661370, 0x0065EA20, 0x00662C20, 0x0065E790,
+         0x00666510, 0x00666450, 0x00662860, 0x00665F10, 0x006A2B90, 0x00663330, 0x00663E60, 0x00664100, 0x0065A510,
+         0x0065A390, 0x006607E0, 0x00660730, 0x00660610, 0x006606A0, 0x0066D9F0, 0x005CD3C0, 0x005EF150, 0x00605670,
+         0x0062D3C0, 0x00626EB0]
 OVERRIDES = r"""uint32_t port_hash_lower(uint32_t s, uint32_t seed); extern int port_fast_off;   /* port/fast.c */
+typedef int (*port_hook_t)(void); extern port_hook_t port_hooks[]; extern int port_hook_pass;   /* port/walk.c */
+enum { """ + ''.join(f'HOOK_{a:08X} = {i}, ' for i, a in enumerate(HOOKS)) + f"""PORT_NHOOKS = {len(HOOKS)} }};
 #ifdef RECOMP_GENERATED_CODE
-#define RECOMP_OVERRIDE(va) do { if ((va) == 0x00479110u && !port_fast_off) { eax = port_hash_lower(MEM32(esp + 4), MEM32(esp + 8)); esp += 4; RECOMP_REGS_OUT(); return; } } while (0)
+#define PORT_HOOK(i) do {{ if (__builtin_expect(port_hooks[i] != 0, 0)) {{ if (port_hook_pass) port_hook_pass = 0; else {{ RECOMP_REGS_OUT(); if (port_hooks[i]()) return; }} }} }} while (0)
+#define PORT_HOOKS_AT(va) """ + ' else '.join(f'if ((va) == 0x{a:08X}u) PORT_HOOK({i});' for i, a in enumerate(HOOKS)) + r"""
+#define RECOMP_OVERRIDE(va) do { if ((va) == 0x00479110u && !port_fast_off) { eax = port_hash_lower(MEM32(esp + 4), MEM32(esp + 8)); esp += 4; RECOMP_REGS_OUT(); return; } PORT_HOOKS_AT(va) } while (0)
 #else
 #define RECOMP_OVERRIDE(va) ((void)0)
 #endif

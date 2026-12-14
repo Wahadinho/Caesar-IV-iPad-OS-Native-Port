@@ -334,6 +334,50 @@ Frame rates vary by about ±0.3 frames a second between runs, as much as a 2% ga
 
 After stage 5 the game thread draws in about 22 ms. At half the thread for the simulation that is 20 to 25 frames a second at Normal speed, on one busy core plus a little for workers. **This is where I would stop and measure before deciding on more.**
 
+### Stage 5 so far, 13 December 2026
+
+**A fresh profile** (the stage 4 build): a paused frame is 56 ms (17.9 frames a second): the walk of the scene 40%, sending 24%, bounds and the rest of preparing 12%, skeletons 11%. At Normal speed (7.5 frames a second, 133 ms): the walk 27 ms, bounds 8 ms, sending 15 ms, skeletons 8 ms.
+
+**How the walk works** (a helper's study of the translated code, read only): `Scene::Prepare` (0x5CEB70) runs the skeletons, then the bounds of the models that reported a change (0x5D0000), then a visitor (`DisplayListVisitor`) walks a loose quadtree of the top-level models, culls each node against every view (the main and the shadow camera), and makes a 64-byte item per visible geometry entry and view, put into buckets; at the end the buckets are sorted (0x65F200) and handed to the draw loop. Bounds already follow dirty flags. Nothing of the output is kept between frames. Every animated model marks its whole subtree changed in each update, also while paused.
+
+**Measured with `TRACE=walk`** (`port/walk.c`), Roma et Nero:
+
+| | Paused | Normal speed |
+|---|---|---|
+| Preparing a frame | 38 ms | 63 ms |
+| of which the walk | 22.7 ms | 35 ms |
+| skeletons, bounds, sort | 6.2, 6.8, 2.1 ms | 11.7, 11.8, 4.2 ms |
+| Objects visited, items handed over | 7,546, 11,962 | 9,800, 21,500 |
+| Items as in the frame before | 100%, at the same place | 81%, but only 7% at the same place |
+| Models whose bounds are redone | 1,351 | 2,500 |
+| Skeleton updates | 1,829 | 2,000 |
+
+98% of items lie under a skeletal model: the game makes even still buildings that way. So "buildings don't move" holds for what is drawn but not for the engine's flags: a fifth of the items change each frame at Normal speed, the order changes with them, and a quarter of the models are marked changed. Keeping results gains less than this plan assumed.
+
+**Where the walk's time goes.** Spread thin: 40% of the paused frame over dozens of functions, none over 3%. Culling (each node's box against each view, through five virtual calls to an SSE plane test) is the largest group, about 10% of the frame; lazy world matrices about 4.5%. So the gain must come from doing the walk natively, piece by piece, each piece checked by the paused frames' identical output; keeping results comes after, where it is safe.
+
+### Stage 5 results, and where the plan stops, 13 December 2026
+
+**Done** (branch `stage5`, off by default behind `WALK_CULL`, `WALK_VISIT` and `WALK_ITEMS`; see `docs/playable-results.md`): our own culling, visits of groups, transforms, skeletal models and geometry nodes, items with their distance and light pick, and a memory of buckets already found in the same walk. With `alt` in a paused city, every item comes out byte for byte as the game's.
+
+| Paused Roma et Nero | Stage 4 build | Stage 5 |
+|---|---|---|
+| Frames a second | 17.9 | 23.5 |
+| Power | 5.1 W | 5.4 W |
+| Preparing a frame | 39.1 ms | 24.1 ms |
+| of which the walk | 22.9 ms | 7.4 ms |
+
+At Normal speed, preparing a frame went from 63 to about 24 ms; the check runs showed about 11 frames a second instead of 7.5, not yet measured cleanly. A profile of the paused frame now: sending the draw list 31%, skeletons 18%, bounds 17%, the walk and the sort the rest.
+
+**Decision, 13 December.** The plan stops after stage 5. Roma et Nero is the worst case, not how the game is played; 60 frames a second there needs stages 6 and 7, weeks of work that would keep more cores busy, against the port's aim of quiet fans. Our own bounds (1 to 1.5 days for about 5 ms) and sort (about 2 ms) are dropped.
+
+**Wrap-up, 14 December.** Main's memory fix (`d987995`) merged in. Checks with the final build:
+- `alt` paused, with `TRACE=walk`: Caralis, Nicomedia, Burdigala and the campaign map, every item byte for byte as the game's (3,500, 15,000, 1,950 and 63 items a frame). At Normal speed, all our own code, with a camera drag: no crash, pictures normal.
+- 20 minutes of Roma et Nero at Fast with `TRACE=heapmem`: no crash; the game held 852 MB at 5 minutes, 885 at 10, 890 at 15 and 870 at 20 (main's run of 13 December: 929, about 1,060, 1,037 and 1,057). From minute 15 the game makes under one frame a second there, as in main's runs: the game's own simulation at Fast, item 8 of "What is left".
+- The three switches are on by default; `=0` gives back the game's own code for that part.
+
+**After that,** the work turns from speed to what is felt in play and in sharing: full screen and native resolutions, remappable hotkeys, the installer that builds from the player's own game, the Intel build, and a build from a fresh clone.
+
 ### Stage 6. Simulation on its own core (plan B)
 
 - Needed for anything above about 25 frames at Normal speed. The simulation needs 0.5 to 0.7 of a core; it cannot stay on the drawing thread.
