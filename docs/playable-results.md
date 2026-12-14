@@ -86,14 +86,14 @@ Added 14 December 2026.
 
 **Full screen** is the Mac's own. It can be switched with the green button, Control-Command-F, View > Enter Full Screen, or "Full screen" in the Settings window (Command-comma). The choice is written to the game's own setting, "Full Screen Mode" in `CaesarIV.ini`, so the next start opens the same way. On a MacBook the picture starts just below the camera notch: the strip beside the notch stays black, and nothing is hidden behind it.
 
-**Sizes.** The game's "Game Screen Resolution" list and the Settings window's "Game size" menu both offer the sizes of the display the game opens on. These are the sizes System Settings offers for that display, from 800x600 up to the panel itself, plus the one size that exactly fills full screen below the notch:
+**Sizes** are chosen on the Mac side: View > Game Size in the menu bar, or the "Game size" menu in the Settings window. The game's own "Game Screen Resolution" list shows the same sizes, so the game marks the same choice. They are the sizes of the display the game opens on. These are the sizes System Settings offers for that display, from 800x600 up to the panel itself, plus the one size that exactly fills full screen below the notch:
 
 | Display | Sizes offered | "Best" |
 |---|---|---|
 | MacBook Pro, 3456x2234 panel | 1920x1200, 2336x1460, 2336x1510, 2560x1600, 2624x1640, 2624x1696, 2992x1870, 2992x1934, 3456x2160, 3456x2170, 3456x2234 | 3456x2170, full screen below the notch |
 | Dell U2725QE, 3840x2160 panel | 800x600 to 3840x2160 | 3840x2160 |
 
-In the Settings window's menu, the size stored in the game's settings has a tick, and "best" marks the size that fills full screen on this display. The last item, "Game's default size (1024 x 768)", puts the game's own default back. A choice is written to `CaesarIV.ini` through the game's own settings and takes effect at the next start, like a choice in the game's own list.
+In both menus, the size stored in the game's settings has a tick, and "best" marks the size that fills full screen on this display. "Game's default size (1024 x 768)" puts the game's own default back. A choice is written to `CaesarIV.ini` through the game's own settings and takes effect at the next start, like a choice in the game's own list.
 
 **Sharp pictures.** A game pixel is a pixel of the display's panel. A 2560x1600 game in a window covers 2560x1600 pixels of the screen, not scaled. A size larger than fits is scaled down to fit, keeping its shape. In full screen the picture is as large as fits, keeping its shape, and pixel for pixel at the "best" size. On the Dell, where "looks like 2560x1440" puts 1.5 panel pixels in a point, game pixels are still counted in panel pixels. A window moved to another display is fitted again for that display.
 
@@ -101,13 +101,14 @@ The code is `port/screen.m` (the display's sizes and the game's settings) and `p
 
 | Check, in a window, with scripted input and a copy of the settings | Result |
 |---|---|
-| Game's list and the Settings menu, game opened on the Dell | 800x600 to 3840x2160; "best" on 3840x2160; the game's default last |
+| Game's list and the Settings window's menu, game opened on the Dell | 800x600 to 3840x2160; "best" on 3840x2160; the game's default last |
 | Choosing 1920x1200 in the Settings menu | Written to `CaesarIV.ini` by the game's own save; the tick moves to it |
 | Start at 1920x1200 on the MacBook | A window of 1920x1200 screen pixels. A click on the main menu's Settings opens it |
 | 2560x1600 in a window | The window's picture is the game's picture, pixel for pixel: they line up at no offset and are equally sharp |
 | 3456x2234 in a window on the MacBook | The game itself shrinks its window to 3436x2134, taking off its own frame. Shown scaled at 3201x1988 pixels; the game's picture stays 3436x2134; clicks land |
 | Window moved to the Dell and back | Fitted again each time, 3328x2067 and 3201x1988 pixels; clicks land on the Dell too |
 | "Game's default size" | Writes 1024x768 |
+| Picking in View > Game Size and in the Settings window, in turns | Each pick is written to `CaesarIV.ini`; both menus then tick it |
 
 **Not checked yet:** full screen after these changes, which takes over the screen: the green button and Control-Command-F, the choice kept, clicks, and pixel for pixel at 3456x2170. Full screen at 3456x2234 was played by hand on 13 December, before them.
 
@@ -155,7 +156,7 @@ The code is `port/screen.m` (the display's sizes and the game's settings) and `p
 - **Font.** The game asks for Palatino Linotype, which Macs don't have, and gets Palatino. Letters may be a little smaller than on Windows.
 - **Miles plug-ins.** 3D sound and effects plug-ins are reported as missing.
 - **55 Windows functions** are not written yet. The game stops with a clear message if it calls one. No run of the finished build did.
-- **Displays.** The game makes its size list once, at start, for the display it opens on; the Settings window's menu follows the window. A size smaller than full screen is enlarged in full screen and is less sharp; choose "best" for a sharp picture. Settings made before 14 December, such as 3456x2234 in full screen, are scaled to about 97% below the notch until "best", 3456x2170, is chosen.
+- **Displays.** The game makes its size list once, at start, for the display it opens on; the Mac menus follow the window. A size smaller than full screen is enlarged in full screen and is less sharp; choose "best" for a sharp picture. Settings made before 14 December, such as 3456x2234 in full screen, are scaled to about 97% below the notch until "best", 3456x2170, is chosen.
 - **The game's Settings screen** marks the stored size, even when the game took its frame off it in a window.
 
 ## Build from scratch
@@ -232,7 +233,7 @@ Added 13 December 2026. Roma et Nero at Fast stopped after about five minutes wi
 
 ## Tools for finding faults
 
-- `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup`, `trackpad`, `battery 1` or `0` (pretend to be on battery), `battery30` (the setting), `settings` (writes a picture of the Settings window to `work/port/settings.png` and logs the size menu), `size <w> <h>` or `size default` (as the size menu), `screen <n>` (moves the window onto display n) and `full` (full screen; ignored with `BEHIND` or `WINDOWED`); see `port/main.m`. `TRACE=trackpad` logs what the camera does. `TRACKPAD`, `BATTERY30` and `ON_BATTERY` set to `0` or `1` overrule the settings and the power cable.
+- `INPUT` has the actions `slide <dx> <dy>`, `glide <dx> <dy>`, `pinch <ratio>`, `twist <degrees>`, `wheel <notches>`, `option 1`, `rdown`, `rup`, `trackpad`, `battery 1` or `0` (pretend to be on battery), `battery30` (the setting), `settings` (writes a picture of the Settings window to `work/port/settings.png` and logs the size menu), `size <w> <h>` or `size default` (sets the size directly), `viewsize` and `popsize` with the same arguments (picks it in View > Game Size, or in the Settings window's menu), `screen <n>` (moves the window onto display n) and `full` (full screen; ignored with `BEHIND` or `WINDOWED`); see `port/main.m`. `TRACE=trackpad` logs what the camera does. `TRACKPAD`, `BATTERY30` and `ON_BATTERY` set to `0` or `1` overrule the settings and the power cable.
 - `TRACE=counts` logs draws and skeletons per frame, and the time spent working out animation tables (`port/animtables.c`).
 - `ANIMTABLES=0` turns off the animation table cache (`work/port/cache/animation-tables.bin`); `ANIMTABLES=check` works every table out anyway and compares it with the kept one. Deleting the file empties the cache.
 - `WORKERS=<n>` caps the threads `port_parallel` uses in the THREADS=1 build, and `WORKERS=1` keeps everything on the game's thread. `WORKERS=test` checks translated maths run in parallel against the same run one call at a time; `WORKERS=guard` checks that a job can't call an unsafe Windows function. See [plan A](plan-a-skeletons-on-all-cores.md).

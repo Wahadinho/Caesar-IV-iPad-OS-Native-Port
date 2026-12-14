@@ -178,20 +178,24 @@ static NSView *setting(NSButton *box, NSString *note) {      // a checkbox with 
 }
 // The game's size: every size the screen shows with its own pixels; the game's setting has the tick, and the size that
 // fills the screen in full screen says "best". Written to the game's settings, so it takes effect at the next start.
-static void size_items(void) {
-    [size_menu removeAllItems];
-    int s[97][2], n = port_screen_sizes(s, 96), bw, bh, cw = 0, ch = 0, nw, nh, dw, dh; port_best_size(&bw, &bh);
+// The same items fill the Settings window's menu and View > Game Size; the item with the tick is returned.
+static NSMenuItem *fill_sizes(NSMenu *m, id target, SEL action) {
+    [m removeAllItems]; NSMenuItem *ticked = nil;
+    int s[97][2], n = port_screen_sizes(s, 96), bw, bh, cw = 0, ch = 0, dw, dh; port_best_size(&bw, &bh);
     int have = port_game_setting("Game Window Width", &cw) && port_game_setting("Game Window Height", &ch), at = n;
     for (int i = 0; i < n; i++) if (s[i][0] == cw && s[i][1] == ch) at = -1;
     if (have && at == n) { while (at > 0 && (s[at - 1][0] > cw || (s[at - 1][0] == cw && s[at - 1][1] > ch))) s[at][0] = s[at - 1][0], s[at][1] = s[at - 1][1], at--; s[at][0] = cw, s[at][1] = ch, n++; }   // a size of its own, kept in order
     for (int i = 0; i < n; i++) {
-        [size_menu addItemWithTitle:[NSString stringWithFormat:@"%d × %d%@", s[i][0], s[i][1], s[i][0] == bw && s[i][1] == bh ? @"  — best" : @""]];
-        size_menu.lastItem.representedObject = @[@(s[i][0]), @(s[i][1])];
-        if (have && s[i][0] == cw && s[i][1] == ch) [size_menu selectItem:size_menu.lastItem];
+        NSMenuItem *it = [m addItemWithTitle:[NSString stringWithFormat:@"%d × %d%@", s[i][0], s[i][1], s[i][0] == bw && s[i][1] == bh ? @"  — best" : @""] action:action keyEquivalent:@""];
+        it.target = target; it.representedObject = @[@(s[i][0]), @(s[i][1])]; if (have && s[i][0] == cw && s[i][1] == ch) ticked = it;
     }
-    [size_menu.menu addItem:NSMenuItem.separatorItem]; port_game_size_default(&dw, &dh);
-    [size_menu addItemWithTitle:dw > 0 && dh > 0 ? [NSString stringWithFormat:@"Game's default size (%d × %d)", dw, dh] : @"Game's default size"]; size_menu.lastItem.representedObject = @"default";
-    if (!have) [size_menu selectItem:nil];
+    [m addItem:NSMenuItem.separatorItem]; port_game_size_default(&dw, &dh);
+    NSMenuItem *d = [m addItemWithTitle:dw > 0 && dh > 0 ? [NSString stringWithFormat:@"Game's default size (%d × %d)", dw, dh] : @"Game's default size" action:action keyEquivalent:@""]; d.target = target; d.representedObject = @"default";
+    return ticked;
+}
+static void size_items(void) {
+    int cw = 0, ch = 0, nw, nh, have = port_game_setting("Game Window Width", &cw) && port_game_setting("Game Window Height", &ch);
+    [size_menu selectItem:fill_sizes(size_menu.menu, size_menu.target, @selector(chooseSizeItem:))];
     port_game_size_now(&nw, &nh);
     size_note.stringValue = have && nw > 0 && (nw != cw || nh != ch) ? [NSString stringWithFormat:@"The game runs at %d × %d until it starts again. Sizes this screen shows with its own pixels; \"best\" fills it in full screen.", nw, nh]
         : @"A new size takes effect when the game starts again. Sizes this screen shows with its own pixels; \"best\" fills it in full screen.";
@@ -211,7 +215,7 @@ static void settings_state(void) {
 static void make_settings(id target) {
     if (settings) return;
     full_box = [NSButton checkboxWithTitle:@"Full screen" target:target action:@selector(toggleFullScreen:)];
-    size_menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO]; size_menu.target = target; size_menu.action = @selector(chooseSize:);
+    size_menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO]; size_menu.target = target;      // its items carry the action
     NSStackView *size = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"Game size"], size_menu]];
     size_note = [NSTextField wrappingLabelWithString:@""]; size_note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; size_note.textColor = NSColor.secondaryLabelColor; size_note.preferredMaxLayoutWidth = 320;
     NSStackView *sizing = [NSStackView stackViewWithViews:@[size, size_note]]; sizing.orientation = NSUserInterfaceLayoutOrientationVertical; sizing.alignment = NSLayoutAttributeLeading; sizing.spacing = 4;
@@ -232,7 +236,7 @@ static void make_settings(id target) {
     settings = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 160) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     settings.title = @"Settings"; settings.releasedWhenClosed = NO; settings.contentView = all; [settings setContentSize:all.fittingSize]; [settings center];
 }
-@interface GameDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate> @end
+@interface GameDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate, NSMenuDelegate> @end
 @implementation GameDelegate
 - (BOOL)windowShouldClose:(id)s { closing = 1; return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { closing = 1; return NSTerminateCancel; }
@@ -248,7 +252,15 @@ static void make_settings(id target) {
 }
 // full screen: the menu, the Settings window's checkbox and Control-Command-F ask here; the green button goes to the window, and both end below
 - (void)toggleFullScreen:(id)s { if (!win || tests_windowed()) return; want_full = !(want_full > 0); fit_window(); settings_state(); }
-- (void)chooseSize:(NSPopUpButton *)p { id o = p.selectedItem.representedObject; if ([o isKindOfClass:NSArray.class]) choose_size([o[0] intValue], [o[1] intValue]); else choose_size(0, 0); settings_state(); }
+- (void)menuNeedsUpdate:(NSMenu *)m {          // View > Game Size, made afresh each time it opens
+    NSMenuItem *t = fill_sizes(m, self, @selector(chooseSizeItem:)); t.state = NSControlStateValueOn;
+    int cw = 0, ch = 0, nw, nh; port_game_size_now(&nw, &nh); [m addItem:NSMenuItem.separatorItem];
+    NSString *note = port_game_setting("Game Window Width", &cw) && port_game_setting("Game Window Height", &ch) && nw > 0 && (nw != cw || nh != ch)
+        ? [NSString stringWithFormat:@"Now %d × %d; a new size takes effect at the next start", nw, nh] : @"A new size takes effect at the next start";
+    [m addItemWithTitle:note action:nil keyEquivalent:@""].enabled = NO;
+}
+// a size picked in View > Game Size or in the Settings window's menu
+- (void)chooseSizeItem:(NSMenuItem *)i { id o = i.representedObject; if ([o isKindOfClass:NSArray.class]) choose_size([o[0] intValue], [o[1] intValue]); else choose_size(0, 0); settings_state(); }
 - (void)windowWillEnterFullScreen:(NSNotification *)n { switching = 1; }
 - (void)windowDidEnterFullScreen:(NSNotification *)n { switching = 0; want_full = 1; keep_full(1); fit_window(); settings_state(); }
 - (void)windowWillExitFullScreen:(NSNotification *)n { switching = 1; }
@@ -257,7 +269,7 @@ static void make_settings(id target) {
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)w { switching = 0; want_full = 0; settings_state(); }
 - (void)windowDidFailToExitFullScreen:(NSWindow *)w { switching = 0; want_full = 1; settings_state(); }
 @end
-static GameDelegate *delegate;
+static GameDelegate *delegate; static NSMenu *game_sizes;      // View > Game Size
 void *port_view(uint32_t hwnd) {                  // the NSView for a guest window, made on first use
     if (win) return (__bridge void *)view;
     int l = 0, t = 0, r = port_screen_w, b = port_screen_h; hle_window_screen_rect(hwnd, &l, &t, &r, &b);
@@ -372,10 +384,15 @@ static void scripted(const char *s) {
     else if (!strcmp(w, "battery")) setenv("ON_BATTERY", s + at + n + 1, 1);
     else if (!strcmp(w, "full")) [NSApp sendAction:@selector(toggleFullScreen:) to:delegate from:nil];      // the menu's command (not with BEHIND or WINDOWED)
     else if (!strcmp(w, "screen")) { int i = atoi(s + at + n); NSArray *all = NSScreen.screens; if (i >= 0 && i < (int)all.count) { NSRect v = [all[i] visibleFrame]; [win setFrameTopLeftPoint:NSMakePoint(v.origin.x + 20, NSMaxY(v) - 20)]; } }   // as if dragged onto screen i (0 has the menu bar)
+    else if (!strcmp(w, "viewsize") || !strcmp(w, "popsize")) {     // picked in View > Game Size, or in the Settings window's menu: "viewsize 1920 1200", "popsize default"
+        int sw = 0, sh = 0; sscanf(s + at + n, "%d %d", &sw, &sh); NSMenu *m = game_sizes; if (w[0] == 'v') [delegate menuNeedsUpdate:m]; else { make_settings(delegate); settings_state(); m = size_menu.menu; }
+        for (NSInteger i = 0; i < m.numberOfItems; i++) { id o = [m itemAtIndex:i].representedObject; if (sw ? [o isEqual:@[@(sw), @(sh)]] : [o isEqual:@"default"]) { if (w[0] == 'p') [size_menu selectItemAtIndex:i]; [m performActionForItemAtIndex:i]; } }
+    }
     else if (!strcmp(w, "size")) { int sw = 0, sh = 0; sscanf(s + at + n, "%d %d", &sw, &sh); choose_size(sw, sh); }    // as the Settings window's menu; "size default" is the game's own
     else if (!strcmp(w, "settings")) {          // a picture of the Settings window, without showing it
         make_settings(delegate); settings_state(); NSView *v = settings.contentView;
-        for (NSMenuItem *i in size_menu.itemArray) if (!i.separatorItem) port_log("size menu: %s%s", i == size_menu.selectedItem ? "[tick] " : "", i.title.UTF8String); [v layoutSubtreeIfNeeded]; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
+        for (NSMenuItem *i in size_menu.itemArray) if (!i.separatorItem) port_log("size menu: %s%s", i == size_menu.selectedItem ? "[tick] " : "", i.title.UTF8String);
+        [delegate menuNeedsUpdate:game_sizes]; for (NSMenuItem *i in game_sizes.itemArray) if (!i.separatorItem) port_log("View > Game Size: %s%s%s", i.state ? "[tick] " : "", i.title.UTF8String, i.enabled ? "" : " (not a choice)"); [v layoutSubtreeIfNeeded]; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
         [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s/work/port/settings.png", port_root] atomically:YES];
     }
     else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
@@ -457,7 +474,8 @@ int main(int argc, char **argv) {
         delegate = [GameDelegate new]; NSApp.delegate = delegate;
         NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m;
         NSMenu *vm = [[NSMenu alloc] initWithTitle:@"View"]; NSMenuItem *fs = [vm addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
-        fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; fs.target = delegate; [bar addItemWithTitle:@"View" action:nil keyEquivalent:@""].submenu = vm;
+        fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; fs.target = delegate;
+        game_sizes = [[NSMenu alloc] initWithTitle:@"Game Size"]; game_sizes.delegate = delegate; game_sizes.autoenablesItems = NO; [vm addItemWithTitle:@"Game Size" action:nil keyEquivalent:@""].submenu = game_sizes; [bar addItemWithTitle:@"View" action:nil keyEquivalent:@""].submenu = vm;
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
     }
