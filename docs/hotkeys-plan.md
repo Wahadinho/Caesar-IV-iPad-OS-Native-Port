@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Nothing here is agreed; each step needs your go-ahead. No code was written for it.
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. No code was written for it.
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -13,9 +13,11 @@ Sources: **(C)** read from the game's data or the translated code, **(P)** from 
   2. **Pressing the game's own control.** The port finds the button in the game's live interface by its number and calls what a click on it calls. This covers build menus and buildings, overlays, advisors and reports, the speed buttons, the turn arrows and undo. It works at any game size, doesn't move the pointer, and the game sees a real press: sounds, highlights and tutorials all follow.
   3. **Calling the game's camera functions**, as the trackpad already does, for turning and tilting by key.
   4. **The port's own actions**: full screen, and trackpad controls on and off.
-- **The map is kept in the port's own settings** (NSUserDefaults), like the Settings window's options. Only your changes are stored. Command chords stay with the menu bar.
+- **The map is kept in the game's settings file, `CaesarIV.ini`**, through the game's own settings store, as full screen and the game's size are. Only your changes are stored. The game's code reads keys only from its table, so the port builds that table from the ini's entries. Command chords belong to the menu bar.
+- **Mapping is done only in the Mac's own interface.** The game has no screen for keys: its settings have Video, Audio and Interface tabs, none about keys (C). The game's own menus and look stay as they are.
 - **The Settings window gets a Keys pane**: a searchable list of every action, two keys each. You record a key by typing it, and can clear or reset one action or all of them. A Trackpad pane chooses what each gesture does.
-- **Order**: research first, then the list of actions with the game's own keys rewritten from the defaults. Neither changes how the game behaves. Then speed and camera, building, the rest, the two Settings panes, and play by hand. About two to three weeks of work (E).
+- **A Game menu in the menu bar** holds the most used actions (pause, the speeds, saving, loading, undo). It shows their keys, and Command shortcuts such as Command-S can be set for them.
+- **Order**: research first, then the list of actions with the game's own keys rewritten from the defaults. Neither changes how the game behaves. Then speed and camera, building, the rest, the Settings panes, the Game menu, and play by hand. About two to three weeks of work (E).
 
 ## 1. Keys the game already has
 
@@ -52,7 +54,7 @@ In the city:
 | Control (held) | UnconstrainDrag | While dragging; by its name, frees the shape of a drag |
 | `` ` `` (held) | EnableMouseMovement | By its name, lets the mouse move the camera (to be checked) |
 | Return, keypad Enter | DisplayChat | Chat, in online games |
-| Delete, Shift-Delete | KillAllUnits, KillAllSelectedUnits | To be checked: see open question 2 |
+| Delete, Shift-Delete | KillAllUnits, KillAllSelectedUnits | To be checked; see "Decisions", 4 |
 
 On the empire map, Esc opens the options, F2 goes back to the city and F4 opens the chief advisor. The scenario editor has its own Esc, zoom, scroll, Home, save, load and Control keys. F9 and Print Screen take a picture on every screen.
 
@@ -67,6 +69,13 @@ On the empire map, Esc opens the options, F2 goes back to the city and F4 opens 
 
 - The classes `EEUIEHKSelectGroup`, `EEUIEHKCreateGroup`, `EEUIEHKAddSelectionToGroup` and `EEUIEHKUnitSelection` suggest keys for groups of soldiers, wired in the code rather than in the table, probably the digits.
 - Text fields (a save's name, the governor's name, chat) take letters through Windows' character messages, not through the table.
+
+### No screen for keys in the game (C)
+
+- The game's settings have three tabs. Video and Audio are what they say. Interface holds the mouse and camera options: left- or right-handed, invert pitch and yaw, mouse sensitivity, edge-scroll speed, camera type and edge behaviour, allow zoom, and the message options. None of the three shows or changes a key.
+- The in-game options menu has return to game, save, load, briefing, previous messages, settings, restart and exit. No keys either.
+- The game's text has a full list of key names, and the game asks DirectInput what each key is called, but no form or control uses them. A screen for keys was perhaps planned and never shipped. The keys can only be changed by editing `dbuihotkey.dat`.
+- A few tooltips name keys: the editor's brush sizes ("Hotkey 1" to "Hotkey 8"), and "Game Options (F10)", which is out of date, since F10 is quick save in the table. They stay as they are (see "Decisions"), so after a remap they may name the old key.
 
 ### On a MacBook keyboard
 
@@ -113,7 +122,7 @@ Route: **T** the game's table, **P** pressing the game's control, **C** the game
 
 In the pump, before the game sees them:
 
-1. **A Command chord** goes to the menu bar, as today.
+1. **A Command chord** goes to the menu bar, as today. A Game menu item with a Command shortcut queues its action just as a key would.
 2. **A key bound to a P, C or O action** on the screen in front is not passed to the game. The action is queued and runs at the city's next input step, on the game's thread. That step is the hook `port/trackpad.c` already has on `EEUIFMainGame`'s input read, where the trackpad moves the camera. A held action runs every frame until the key comes up.
 3. **Everything else** passes to the game as today, where the rewritten table decides.
 
@@ -155,28 +164,33 @@ While a text field has the focus, nothing is caught: every key goes to the game 
 - `keys`: a picture of the Keys pane, like `settings`.
 - `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera.
 
-Tests set `KEYMAP` (section 4), `PORT_USER` and `FPS=60`, as other scripted runs do, so the player's map, saves and window size are never touched.
+Tests set `PORT_USER` and `FPS=60`, as other scripted runs do. Each test then has its own `CaesarIV.ini`, so your map, saves and window size are never touched.
 
 ## 4. Storage and defaults
 
 ### Where the map is kept
 
-**Recommended: the port's NSUserDefaults**, like the Settings window's options.
+**Decided: in the game's settings file, `CaesarIV.ini`**, through the game's own settings store, the way full screen and the game's size are kept today (`port/screen.m`).
 
-- `KeyMap` holds only your changes. An action you changed stores its keys, and one you cleared stores an empty list. One you never touched follows the defaults, including new defaults in later versions of the port.
-- `NoHotkeys` turns the whole map off: the game's own table as shipped, and nothing caught by the port. It works like `NoTrackpadControls`.
-- Keys are stored by position (the Mac key code) with their modifiers, which is how the port sends keys to the game today. So W A S D stay together on any keyboard layout. The pane shows the letter of the layout in use.
-- For tests, `KEYMAP=<file>` reads and writes the map in that file instead; `KEYMAP=default` uses the defaults and stores nothing; `KEYMAP=off` is `NoHotkeys`.
+- **The game itself never reads keys from that file**: its code reads them only from `dbuihotkey.dat`. So the port reads the map from the store when the game loads its table, and builds the game's table from it (route T). For the actions the game doesn't know (routes P, C and O), the port alone reads it.
+- **One entry per action you changed**, in the file's own "name, tab, value" form, readable by hand. For example `Mac Key PauseGame` with `P, Pause`, or `Mac Key QuickSave` with `Control-S`. An action you cleared has an empty value. One you never touched has no entry and follows the defaults, including new defaults in later versions of the port. Actions the game knows use its name; the others use their form and control number, or the port's own name.
+- **`Mac Keys`** with 0 turns the whole map off: the game's own table as shipped, and nothing caught by the port. `HOTKEYS=0` or `1` overrules it, as `TRACKPAD` does.
+- **Keys are kept by position**, named as on a US keyboard, which is how the port sends keys to the game today. So W A S D stay together on any keyboard layout. The pane shows the letter of the layout in use.
+- **The Trackpad pane's choices** are part of the map, kept the same way. The port's other options (trackpad controls on or off, 30 frames on battery, resting, the thinking rate) stay in NSUserDefaults, where they are now.
+- **Written through the store, never into the file directly.** The game writes the whole file from its store whenever it saves its settings, so a direct edit would be undone. A change in the Settings window goes into the store, which writes the file, and the port rebuilds the game's table at once.
 
-**Not recommended:**
-- **The game's settings file** (`CaesarIV.ini`): the game rewrites it itself and has its own "Restore default" button. It lies in the save folder, which tests swap with `PORT_USER`.
-- **The table file itself**: every change would wait for a restart.
+**Why the ini:** one place for the game's settings and its keys; it travels with the save folder, and with a player's folder when the installer comes; tests get their own with `PORT_USER`, so they never touch your map; and it is a text file you can read.
+
+**To be checked in step 0 (item 5):**
+- that the game keeps entries it doesn't know when it saves the file. A few odd entries in it, such as `Load` with `Game Name`, suggest it keeps whatever it read, but that isn't checked;
+- what the game's own "Restore Defaults" button does to them;
+- how to add a new name to the store and set a text value. So far the port only sets numbers, under names the game made itself.
+
+**Fallback,** if the game drops entries it doesn't know: the port keeps the map in a file of its own beside it, `CaesarIV Keys.ini`, in the same form. It keeps the same advantages, as two files instead of one.
 
 Export and import of a map as a file would be easy to add later. It isn't proposed now.
 
-### Defaults (open question 1)
-
-Proposed:
+### Defaults (decided: the small set)
 
 - **All the game's own keys stay**, so habits from Windows still work.
 - **Second keys that a MacBook has**, for the game's keys it lacks: slower `-`, faster `=`.
@@ -194,21 +208,27 @@ Proposed:
 
 Every other action starts unbound.
 
+**One exception to keeping the game's keys:** Delete (KillAllUnits) and Shift-Delete (KillAllSelectedUnits) start unbound if step 0 finds they remove soldiers without asking. Delete is fn-Backspace on the MacBook, easy to hit by mistake. Both stay mappable.
+
+**The Game menu's Command shortcuts (proposed):** Command-S quick save, Command-Shift-S Save…, Command-O Load…, Command-Z undo. Pause and the speeds get no Command shortcut by default; the menu shows their keys from the map.
+
 ### Conflicts with the Mac
 
-- **Command chords are never in the map.** They stay for the menu bar: Command-comma, Command-Q, Command-H, and Control-Command-F for full screen. Recording one says so.
+- **Command chords are only for the Game menu's items.** The Keys pane offers them there and nowhere else. Those that the Mac or the port's other menus use are refused, and recording one says so: Command-comma, Command-Q, Command-H, Command-Option-H, Command-M, Command-Tab, Command-Space, Command-`` ` ``, Command-Shift-3, -4 and -5, and Control-Command-F for full screen.
 - **The system takes some keys before the game sees them**: Control with the arrows (Spaces and Mission Control), Control-Space (input sources), the F keys without fn (brightness and sound), fn or the globe key alone, Command-Tab and Command-Space. The recorder never receives these; a note in the pane names them.
 - **Option** is free with keys. With the trackpad it is the tilt key (sliding with Option) and turns a click into a right-click. Both stay unless changed in the Trackpad pane.
 - **A modifier alone** can be a held key, as Control is for UnconstrainDrag. The recorder takes one when it is pressed and released with nothing else.
 - **Two actions on one key on the same screen aren't allowed.** Recording asks whether to take the key from the other action, which then shows as unbound, or to cancel. The same key on different screens is fine: Esc closes a panel in the city and opens the options on the empire map.
 
-## 5. Remapping in the Settings window (Command-comma)
+## 5. Remapping in the Settings window (Command-comma), and the Game menu
 
-**Layout (open question 4):** toolbar panes, as Mac apps have them: **General** (today's options), **Keys** and **Trackpad**. The Settings window's code moves out of `main.m` into `port/settings.m`, since `main.m` keeps growing.
+All mapping is done in the Mac's own interface: this window and the menu bar. Nothing is added to the game's screens.
+
+**Layout (decided):** toolbar panes, as Mac apps have them: **General** (today's options), **Keys** and **Trackpad**. The Settings window's code moves out of `main.m` into `port/settings.m`, since `main.m` keeps growing.
 
 **The Keys pane:**
 
-- A checkbox, "Use hotkeys". Unchecked, the game's own keys work as shipped, nothing else.
+- A checkbox, "Use hotkeys" (`Mac Keys` in the ini). Unchecked, the game's own keys work as shipped, nothing else.
 - A search field. It matches an action's name or a key ("F" finds Tilt down; "Water" finds the overlay and the buildings).
 - A list grouped as in section 2, with the build menus opening to their buildings. Its columns are the action, a first key and a second key. The game's table has two keys for many actions (W and Up, P and Pause), so two seems the right number.
 - Clicking a key's cell records: it says "Type a key", and the next key, with its modifiers, is taken. Esc cancels. A small × in the cell clears it.
@@ -233,6 +253,14 @@ Every other action starts unbound.
 - A slide that starts on a list or panel still scrolls it.
 - Smart zoom arrives only when the Mac's "Smart zoom" trackpad setting is on. Force click needs a Force Touch trackpad, and the Mac may use it for Look Up. Swipes with three or four fingers belong to the Mac (Spaces, Mission Control) and aren't offered.
 
+**The Game menu** (decided), in the menu bar between the app's menu and View:
+
+- **Pause** (its title says Resume while paused); **Slow**, **Normal**, **Fast**, with a tick on the speed in use;
+- **Quick Save**, **Quick Load**, **Save…**, **Load…**;
+- **Undo**.
+
+Each item runs its action from the list, the same way its key does. It shows the action's first key from the map, so the menu always tells you the keys. Only Command shortcuts are handled by the menu itself; other keys still go through the dispatcher, so typing in the Settings window never sets off a menu item. Items that can't act just now (outside the city, or with a dialog open) are greyed out.
+
 ## 6. Order and checks
 
 Every step ends with its check run and a commit. As before, each step starts only once you agree to it.
@@ -243,17 +271,18 @@ Every step ends with its check run and a commit. As before, each step starts onl
 2. **The keys outside the table:** the soldiers' groups, and what TogglePerspective, ToggleUI, EnableMouseMovement and KillAllUnits do.
 3. **Pressing a control:** how a click finds its form and control, and what it calls on a button, a radio button (the speed buttons) and a check box. Also how to find a live control from its form and number, and whether it is shown and enabled.
 4. **The state that the dispatcher and the checks read:** the screen in front, an open dialog (`trackpad.c` reads one already), a text field with the focus, the game speed, the build tool and its building type, the open build panel, the overlay shown.
+5. **The settings store, for the map:** whether the game keeps entries it doesn't know when it writes `CaesarIV.ini`, and what its "Restore Defaults" does to them. Also how to add a new name to the store and get and set a text value.
 
-*Check:* a `TRACE=hotkeys` that only logs. Each press of one of the game's keys names the binding the game found. Each click names the form and control under it, and what a press would be called with. Run in a test city, the game's keys pressed one by one and one button of each kind clicked. Behaviour doesn't change: the run's pictures match those of a run without the trace.
+*Check:* a `TRACE=hotkeys` that only logs. Each press of one of the game's keys names the binding the game found. Each click names the form and control under it, and what a press would be called with. Run in a test city, the game's keys pressed one by one and one button of each kind clicked. Behaviour doesn't change: the run's pictures match those of a run without the trace. For item 5, a test run (`PORT_USER`) sets a `Mac Key` entry through the store, changes a setting in the game's own Settings screen and presses its "Restore Defaults". The test's `CaesarIV.ini` shows what became of the entry.
 
 **Step 1. The action list and the dispatcher, no new keys (1 to 2 days).** `port/hotkeys.c` holds:
 
 - the list of actions: route T actions written in the code, route P actions built from the game's control table at start;
-- the map, from the defaults and NSUserDefaults or `KEYMAP`;
+- the map, from the defaults and the `Mac Key` entries in the game's settings store;
 - the game's table, rewritten from the map;
 - the new scripted input.
 
-*Check:* with the defaults, every game key does what it did, and the step 0 run gives the same log and pictures. With `KEYMAP` moving Pause from P to K, P does nothing and K pauses. With `KEYMAP=off`, the game's table is untouched.
+*Check:* with the defaults, every game key does what it did, and the step 0 run gives the same log and pictures. With a test's `CaesarIV.ini` moving Pause from P to K, P does nothing and K pauses. With `Mac Keys` at 0, the game's table is untouched.
 
 **Step 2. Speed and camera (1 day).** Slow, Normal, Fast and Pause by pressing the buttons; turning and tilting held, through the camera functions; the `-` and `=` second keys.
 
@@ -272,23 +301,33 @@ Every step ends with its check run and a commit. As before, each step starts onl
 *Check:*
 - Pictures of each pane (`keys`).
 - `bind` through the recorder's code: a remapped key works at once, without a restart. A conflict asks, and a Command chord is refused.
-- "Restore Defaults" brings back the defaults and leaves the stored map empty.
-- The map survives a restart.
-- The player's NSUserDefaults are the same before and after the test runs.
+- "Restore Defaults" brings back the defaults and removes every `Mac Key` entry.
+- The map survives a restart and a save of the game's own settings.
+- Your own `CaesarIV.ini` is the same before and after the test runs.
 
-**Step 6. The Trackpad pane (1 day).**
+**Step 6. The Game menu (1 day).**
+
+*Check:* each item does what its key does, with the same log line. The menu shows the keys from the map and follows a remap at once. The tick follows the speed, whether changed by key, menu or click. Command-S quick saves into the test's folder. Items are greyed out on the empire map and with a dialog open. Typing a letter in the Settings window's search field sets off nothing.
+
+**Step 7. The Trackpad pane (1 day).**
 
 *Check:* scripted slides, pinches and twists under each choice. Smart zoom and force click are scripted the way `slide` is, since AppKit can't make gesture events. Then a check by hand on the MacBook.
 
-**Step 7. By hand.** You play a session with only the MacBook's keyboard and trackpad. The actions you missed or found clumsy decide the final defaults.
+**Step 8. By hand.** You play a session with only the MacBook's keyboard and trackpad. The actions you missed or found clumsy decide the final defaults.
 
-**In all: about 10 to 13 working days (E).** Steps 2 to 4 depend on step 0's answer for route P. If no press function can be found, those steps use P′ and take about a day longer each, for the visibility checks and moving the pointer back.
+**In all: about 11 to 14 working days (E).** Steps 2 to 4 depend on step 0's answer for route P. If no press function can be found, those steps use P′ and take about a day longer each, for the visibility checks and moving the pointer back.
 
-## Open questions
+## Decisions
 
-1. **Defaults.** Should the defaults be the game's own keys plus the small set in section 4 (recommended)? The other choices are the game's keys only, with every new action unbound, or a full set with a key for every build menu.
-2. **Delete.** Delete (fn-Backspace on the MacBook) is the game's KillAllUnits key, and Shift-Delete kills the selected units. If step 0 shows they remove soldiers without asking, should the port's defaults leave them unbound (recommended)?
-3. **A Game menu.** Should the menu bar get a small Game menu for the most used actions, with Mac-style Command shortcuts (Command-S save, Command-O load, Command-Z undo)? Its shortcuts would be set in the same pane. Recommended as a later, separate step: it makes the keys easy to discover, but it isn't needed for the map.
-4. **The Settings window.** Toolbar panes General, Keys and Trackpad (recommended), or one long window as today?
+Taken by you on 14 December 2026:
+
+1. **Only the Mac's own interface.** The game's menus, screens and look stay as they are. Keys are mapped in the Settings window and the Game menu, nothing more.
+2. **The map lives in `CaesarIV.ini`**, through the game's settings store (section 4). The fallback is a file of the port's own beside it, if step 0 finds the game drops entries it doesn't know.
+3. **Defaults:** the game's own keys, plus the small set in section 4.
+4. **Delete and Shift-Delete** start unbound if step 0 finds they remove soldiers without asking.
+5. **A Game menu** with Command shortcuts is part of this plan (step 6).
+6. **The Settings window** gets toolbar panes: General, Keys and Trackpad.
+
+Still to settle when we get there: the digits for the speeds (after step 0), and the Game menu's Command shortcuts as proposed in section 4.
 
 Chosen here unless you say otherwise: keys are stored by position, not by the letter printed on them; two keys per action; the scenario editor gets no new actions; extra mouse buttons and game controllers aren't in this plan.
