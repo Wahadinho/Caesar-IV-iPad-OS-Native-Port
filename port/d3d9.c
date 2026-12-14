@@ -326,7 +326,8 @@ static void pp_in(uint32_t g, hpp *p, uint32_t hwnd) {
     if (!asked_windowed && p->w && hwnd != 0xFFFFFFFF) {        // full screen: Direct3D makes the window cover the mode
         int l, t, r, b; if (hle_window_screen_rect(last_hwnd, &l, &t, &r, &b) && (l || t || r - l != (int)p->w || b - t != (int)p->h)) { uint32_t x[6] = { last_hwnd, 0, 0, p->w, p->h, 0 }; hle_call_guest(hle_resolve("MoveWindow"), 6, x); }
     }
-    p->wnd = port_view(last_hwnd); port_fullscreen(!asked_windowed); p->windowed = 1; p->autods = MEM32(g + 36); p->dsfmt = MEM32(g + 40); p->flags = MEM32(g + 44); p->interval = MEM32(g + 52);
+    p->wnd = port_view(last_hwnd); static int first = 1; if (first) port_fullscreen(!asked_windowed), first = 0;     // the game's setting at start; later the player's switch decides
+    p->windowed = 1; p->autods = MEM32(g + 36); p->dsfmt = MEM32(g + 40); p->flags = MEM32(g + 44); p->interval = MEM32(g + 52);
     port_log("present parameters: %ux%u format %u, %u back buffers, multisample %u, swap %u, %s, depth %u/%u, interval %X", p->w, p->h, p->fmt, p->count, p->ms, p->swap, asked_windowed ? "windowed" : "full screen", p->autods, p->dsfmt, p->interval);
 }
 static void pp_out(uint32_t g, hpp *p) { for (int i = 0; i < 7; i++) MEM32(g + 4 * i) = (&p->w)[i]; MEM32(g + 28) = last_hwnd; MEM32(g + 32) = asked_windowed; MEM32(g + 36) = p->autods; MEM32(g + 40) = p->dsfmt; MEM32(g + 44) = p->flags; MEM32(g + 48) = asked_hz; MEM32(g + 52) = p->interval; }
@@ -336,6 +337,21 @@ static void m_d3d_CreateDevice(void) {                   // (adapter, type, focu
     port_log("CreateDevice(flags %X) -> %08X", A32(4), r); pp_out(A32(5), &p); if (A32(6)) MEM32(A32(6)) = (int32_t)r < 0 ? 0 : wrap(o, K_dev); RET(r, 7);
 }
 static void m_d3d_GetAdapterMonitor(void) { RET(0x10001, 2); }
+// The game's resolution list: every size the screen the game is on shows with its own pixels (screen.m), the same list
+// as the Settings window's, in 32 bits (X8R8G8B8) and 16 (R5G6B5) as mtld3d gave it. mtld3d's own list is the main
+// display's alone, from 1920 x 1200 up.
+int port_screen_sizes(int (*out)[2], int max); void port_screen_panel(int *w, int *h); int port_screen_hz(void);
+static int listed_format(uint32_t f) { return f == 22 || f == 23; }
+static void m_d3d_GetAdapterModeCount(void) { int s[96][2]; RET(!A32(1) && listed_format(A32(2)) ? port_screen_sizes(s, 96) : 0, 3); }
+static void m_d3d_EnumAdapterModes(void) {               // (adapter, format, mode, &D3DDISPLAYMODE)
+    int s[96][2], n = port_screen_sizes(s, 96); uint32_t i = A32(3), p = A32(4);
+    if (A32(1) || !listed_format(A32(2)) || i >= (uint32_t)n || !p) RET(0x8876086Cu, 5);
+    MEM32(p) = (uint32_t)s[i][0], MEM32(p + 4) = (uint32_t)s[i][1], MEM32(p + 8) = (uint32_t)port_screen_hz(), MEM32(p + 12) = A32(2); RET(0, 5);
+}
+static void m_d3d_GetAdapterDisplayMode(void) {          // (adapter, &D3DDISPLAYMODE): the panel, as the desktop's mode
+    uint32_t p = A32(2); int w, h; if (A32(1) || !p) RET(0x8876086Cu, 3);
+    port_screen_panel(&w, &h); MEM32(p) = (uint32_t)w, MEM32(p + 4) = (uint32_t)h, MEM32(p + 8) = (uint32_t)port_screen_hz(), MEM32(p + 12) = 22; RET(0, 3);
+}
 static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
 // The game draws as fast as it can, so we hold it to 60 frames a second, or to 30 on battery when the player's setting asks for it and the camera stands still.
 // A slower display sets its own pace; we also hold to it when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none

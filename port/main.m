@@ -120,7 +120,10 @@ static void load_game(const char *path) {
 
 // ---- the window: one game pixel is one pixel of the screen, so on a Retina display the window is half as many points
 int port_screen_w, port_screen_h;
-static double scale(void);
+static double scale(void); static void fit_window(void); static void keep_full(int on); static int in_full_screen(void); static int tests_windowed(void);
+// screen.m: the screen's own sizes, the one that fills it in full screen, and the game's own settings
+NSScreen *port_game_screen(void); double port_pixels_per_point(NSScreen *s); void port_screen_panel(int *w, int *h); int port_screen_sizes(int (*out)[2], int max); void port_best_size(int *w, int *h);
+int port_game_setting(const char *name, int *v); int port_set_game_setting(const char *name, int v); void port_game_size_now(int *w, int *h); void port_game_size_default(int *w, int *h);
 @interface GameView : NSView @end
 @implementation GameView
 - (BOOL)isFlipped { return YES; }
@@ -132,7 +135,11 @@ static double scale(void);
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
-static NSWindow *win; static GameView *view; static int full; static uint32_t win_h; static int closing;
+static NSWindow *win; static GameView *view; static NSView *stage; static uint32_t win_h; static int closing; static NSScreen *start_screen;
+// view: the game's own, which mtld3d draws in. Its back buffer follows the view's size in the window's pixels, so the view
+// has as many of them as the game has. stage, which holds it, places and scales it: its frame is where the picture shows on
+// the screen, its bounds the view's size.
+static int want_full = -1, switching;            // full screen: what the game's setting (at start) or the player asks for, -1 nothing yet; a switch under way
 static NSString *const NO_TRACKPAD = @"NoTrackpadControls";     // the menu's setting; TRACKPAD=0 or 1 overrules it
 static int trackpad(void) { const char *t = getenv("TRACKPAD"); return t ? atoi(t) : ![NSUserDefaults.standardUserDefaults boolForKey:NO_TRACKPAD]; }
 extern char port_root[];
@@ -162,20 +169,52 @@ int port_worker_cap(void) {                     // threads for port_parallel: th
 }
 double port_seconds(void) { static double t0; double t = CACurrentMediaTime(); if (!t0) t0 = t; return t - t0; }     // since the start
 // The Settings window, Command-comma: the port's own options, apart from the game's
-static NSWindow *settings; static NSButton *trackpad_box, *battery_box, *rest_box; static NSPopUpButton *think_menu;
+static NSWindow *settings; static NSButton *trackpad_box, *battery_box, *rest_box, *full_box; static NSPopUpButton *think_menu, *size_menu; static NSTextField *size_note;
 static const int THINK_RATES[] = { 20, 30, 60 };
 static NSView *setting(NSButton *box, NSString *note) {      // a checkbox with a note under it
     NSTextField *t = [NSTextField wrappingLabelWithString:note]; t.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; t.textColor = NSColor.secondaryLabelColor; t.preferredMaxLayoutWidth = 300;
     NSStackView *n = [NSStackView stackViewWithViews:@[t]]; n.edgeInsets = NSEdgeInsetsMake(0, 20, 0, 0);
     NSStackView *v = [NSStackView stackViewWithViews:@[box, n]]; v.orientation = NSUserInterfaceLayoutOrientationVertical; v.alignment = NSLayoutAttributeLeading; v.spacing = 4; return v;
 }
+// The game's size: every size the screen shows with its own pixels; the game's setting has the tick, and the size that
+// fills the screen in full screen says "best". Written to the game's settings, so it takes effect at the next start.
+static void size_items(void) {
+    [size_menu removeAllItems];
+    int s[97][2], n = port_screen_sizes(s, 96), bw, bh, cw = 0, ch = 0, nw, nh, dw, dh; port_best_size(&bw, &bh);
+    int have = port_game_setting("Game Window Width", &cw) && port_game_setting("Game Window Height", &ch), at = n;
+    for (int i = 0; i < n; i++) if (s[i][0] == cw && s[i][1] == ch) at = -1;
+    if (have && at == n) { while (at > 0 && (s[at - 1][0] > cw || (s[at - 1][0] == cw && s[at - 1][1] > ch))) s[at][0] = s[at - 1][0], s[at][1] = s[at - 1][1], at--; s[at][0] = cw, s[at][1] = ch, n++; }   // a size of its own, kept in order
+    for (int i = 0; i < n; i++) {
+        [size_menu addItemWithTitle:[NSString stringWithFormat:@"%d × %d%@", s[i][0], s[i][1], s[i][0] == bw && s[i][1] == bh ? @"  — best" : @""]];
+        size_menu.lastItem.representedObject = @[@(s[i][0]), @(s[i][1])];
+        if (have && s[i][0] == cw && s[i][1] == ch) [size_menu selectItem:size_menu.lastItem];
+    }
+    [size_menu.menu addItem:NSMenuItem.separatorItem]; port_game_size_default(&dw, &dh);
+    [size_menu addItemWithTitle:dw > 0 && dh > 0 ? [NSString stringWithFormat:@"Game's default size (%d × %d)", dw, dh] : @"Game's default size"]; size_menu.lastItem.representedObject = @"default";
+    if (!have) [size_menu selectItem:nil];
+    port_game_size_now(&nw, &nh);
+    size_note.stringValue = have && nw > 0 && (nw != cw || nh != ch) ? [NSString stringWithFormat:@"The game runs at %d × %d until it starts again. Sizes this screen shows with its own pixels; \"best\" fills it in full screen.", nw, nh]
+        : @"A new size takes effect when the game starts again. Sizes this screen shows with its own pixels; \"best\" fills it in full screen.";
+}
+static void choose_size(int w, int h) {          // w = 0: the game's default
+    if (!w) port_game_size_default(&w, &h);
+    if (w > 0 && h > 0 && port_set_game_setting("Game Window Width", w) && port_set_game_setting("Game Window Height", h)) return;
+    port_log("game size %d x %d: the game's settings aren't ready, not kept", w, h);
+}
 static void settings_state(void) {
+    if (!settings) return;
+    full_box.state = want_full > 0 ? NSControlStateValueOn : NSControlStateValueOff; full_box.enabled = win && !tests_windowed(); size_items();
     trackpad_box.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; battery_box.state = battery30() ? NSControlStateValueOn : NSControlStateValueOff;
     rest_box.state = port_rest_rate() > 0 ? NSControlStateValueOn : NSControlStateValueOff;
     for (int i = 0; i < 3; i++) if (THINK_RATES[i] == port_think_rate()) [think_menu selectItemAtIndex:i];
 }
 static void make_settings(id target) {
     if (settings) return;
+    full_box = [NSButton checkboxWithTitle:@"Full screen" target:target action:@selector(toggleFullScreen:)];
+    size_menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO]; size_menu.target = target; size_menu.action = @selector(chooseSize:);
+    NSStackView *size = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"Game size"], size_menu]];
+    size_note = [NSTextField wrappingLabelWithString:@""]; size_note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; size_note.textColor = NSColor.secondaryLabelColor; size_note.preferredMaxLayoutWidth = 320;
+    NSStackView *sizing = [NSStackView stackViewWithViews:@[size, size_note]]; sizing.orientation = NSUserInterfaceLayoutOrientationVertical; sizing.alignment = NSLayoutAttributeLeading; sizing.spacing = 4;
     trackpad_box = [NSButton checkboxWithTitle:@"Trackpad controls" target:target action:@selector(switchTrackpad:)];
     battery_box = [NSButton checkboxWithTitle:@"30 frames a second on battery" target:target action:@selector(switchBattery30:)];
     rest_box = [NSButton checkboxWithTitle:@"Rest while paused" target:target action:@selector(switchRest:)];
@@ -185,7 +224,8 @@ static void make_settings(id target) {
     NSTextField *tn = [NSTextField wrappingLabelWithString:@"How often the city's people decide what to do next. Less often gives more frames in big cities. Where a city is too big for that, thinking gets half of the time and its people think less often, but never less often than the game itself would."];
     tn.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize]; tn.textColor = NSColor.secondaryLabelColor; tn.preferredMaxLayoutWidth = 320;
     NSStackView *thinking = [NSStackView stackViewWithViews:@[think, tn]]; thinking.orientation = NSUserInterfaceLayoutOrientationVertical; thinking.alignment = NSLayoutAttributeLeading; thinking.spacing = 4;
-    NSStackView *all = [NSStackView stackViewWithViews:@[setting(trackpad_box, @"Slide two fingers to move the map, pinch to zoom and twist to turn. Hold Option while sliding to tilt."),
+    NSStackView *all = [NSStackView stackViewWithViews:@[setting(full_box, @"Also the green button, Control-Command-F and View > Enter Full Screen. The picture fills the screen below the camera notch. Kept in the game's settings."), sizing,
+        setting(trackpad_box, @"Slide two fingers to move the map, pinch to zoom and twist to turn. Hold Option while sliding to tilt."),
         setting(battery_box, @"Uses less power and keeps the Mac cooler. While the map moves, the game still runs at 60. Unchecked, it always runs at 60."),
         setting(rest_box, @"While the game is paused and nothing moves for a second, the picture doesn't change, so the game draws only 5 frames a second. Any input wakes it at once."), thinking]];
     all.orientation = NSUserInterfaceLayoutOrientationVertical; all.alignment = NSLayoutAttributeLeading; all.spacing = 16; all.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
@@ -201,39 +241,89 @@ static void make_settings(id target) {
 - (void)switchRest:(id)s { [NSUserDefaults.standardUserDefaults setBool:![NSUserDefaults.standardUserDefaults boolForKey:REST] forKey:REST]; settings_state(); }
 - (void)switchThinkRate:(NSPopUpButton *)s { think_rate = THINK_RATES[s.indexOfSelectedItem]; [NSUserDefaults.standardUserDefaults setInteger:think_rate forKey:THINK_RATE]; settings_state(); }
 - (void)showSettings:(id)s { make_settings(self); settings_state(); [settings makeKeyAndOrderFront:nil]; }
-- (BOOL)validateMenuItem:(NSMenuItem *)i { if (i.action == @selector(switchTrackpad:)) i.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff; return YES; }
+- (BOOL)validateMenuItem:(NSMenuItem *)i {
+    if (i.action == @selector(switchTrackpad:)) i.state = trackpad() ? NSControlStateValueOn : NSControlStateValueOff;
+    if (i.action == @selector(toggleFullScreen:)) { i.title = want_full > 0 ? @"Exit Full Screen" : @"Enter Full Screen"; return win && !tests_windowed(); }
+    return YES;
+}
+// full screen: the menu, the Settings window's checkbox and Control-Command-F ask here; the green button goes to the window, and both end below
+- (void)toggleFullScreen:(id)s { if (!win || tests_windowed()) return; want_full = !(want_full > 0); fit_window(); settings_state(); }
+- (void)chooseSize:(NSPopUpButton *)p { id o = p.selectedItem.representedObject; if ([o isKindOfClass:NSArray.class]) choose_size([o[0] intValue], [o[1] intValue]); else choose_size(0, 0); settings_state(); }
+- (void)windowWillEnterFullScreen:(NSNotification *)n { switching = 1; }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { switching = 0; want_full = 1; keep_full(1); fit_window(); settings_state(); }
+- (void)windowWillExitFullScreen:(NSNotification *)n { switching = 1; }
+- (void)windowDidExitFullScreen:(NSNotification *)n { switching = 0; want_full = 0; keep_full(0); fit_window(); settings_state(); }
+- (void)windowDidMove:(NSNotification *)n { static NSScreen *was; NSScreen *s = port_game_screen(); if (s == was) return; port_log("window on %s", s.localizedName.UTF8String); was = s; fit_window(); settings_state(); }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)w { switching = 0; want_full = 0; settings_state(); }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)w { switching = 0; want_full = 1; settings_state(); }
 @end
+static GameDelegate *delegate;
 void *port_view(uint32_t hwnd) {                  // the NSView for a guest window, made on first use
     if (win) return (__bridge void *)view;
     int l = 0, t = 0, r = port_screen_w, b = port_screen_h; hle_window_screen_rect(hwnd, &l, &t, &r, &b);
     if (r - l < 64 || b - t < 64) r = l + port_screen_w, b = t + port_screen_h;
     win_h = hwnd;
-    win = [[GameWindow alloc] initWithContentRect:NSMakeRect(0, 0, (r - l) / scale(), (b - t) / scale()) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
-    static GameDelegate *d; d = [GameDelegate new]; win.delegate = d; NSApp.delegate = d;
+    NSRect on = port_game_screen().visibleFrame; double w = (r - l) / scale(), h = (b - t) / scale();       // centred on the screen the game's size list is made for
+    win = [[GameWindow alloc] initWithContentRect:NSMakeRect(NSMidX(on) - w / 2, NSMidY(on) - h / 2, w, h) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+    win.delegate = delegate;
     win.title = @"Caesar IV"; win.releasedWhenClosed = NO; win.acceptsMouseMovedEvents = YES; win.backgroundColor = NSColor.blackColor;
-    view = [[GameView alloc] initWithFrame:NSMakeRect(0, 0, (r - l) / scale(), (b - t) / scale())]; view.wantsLayer = YES; NSView *back = [[NSView alloc] initWithFrame:view.frame]; back.wantsLayer = YES; back.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack); win.contentView = back; [back addSubview:view];
-    [win center]; [win makeFirstResponder:view]; if (getenv("BEHIND")) [win orderBack:nil]; else if (getenv("INPUT") || getenv("SHOT")) [win orderFrontRegardless]; else { [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
-    port_log("window %d x %d for hwnd %08X", r - l, b - t, hwnd);
+    win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;       // the green button, Control-Command-F
+    view = [[GameView alloc] initWithFrame:NSMakeRect(0, 0, w, h)]; view.wantsLayer = YES; stage = [[NSView alloc] initWithFrame:view.frame]; stage.wantsLayer = YES; [stage addSubview:view];
+    NSView *back = [[NSView alloc] initWithFrame:view.frame]; back.wantsLayer = YES; back.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack); win.contentView = back; [back addSubview:stage];
+    [win makeFirstResponder:view]; if (getenv("BEHIND")) [win orderBack:nil]; else if (getenv("INPUT") || getenv("SHOT")) [win orderFrontRegardless]; else { [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
+    port_log("window %d x %d for hwnd %08X, on %s (started on %s), green button %s, window number %ld", r - l, b - t, hwnd, port_game_screen().localizedName.UTF8String, start_screen.localizedName.UTF8String, [win standardWindowButton:NSWindowZoomButton].enabled ? "on" : "off", (long)win.windowNumber);
     return (__bridge void *)view;
 }
-double port_refresh(void) { NSInteger r = (win.screen ?: NSScreen.mainScreen).maximumFramesPerSecond; return r > 0 ? (double)r : 60; }
-static double scale(void) { double s = (win ? win.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor); return s > 0 ? s : 1; }
-static int quiet(void) { return getenv("INPUT") || getenv("SHOT"); }          // a test: don't take the keyboard from the user
-static void fit_window(void) {                    // follow the guest: its window's size, or the whole screen with the picture centred
-    static int was; int l, t, r, b; if (!win || !hle_window_screen_rect(win_h, &l, &t, &r, &b)) return;
-    double k = scale(); NSSize s = NSMakeSize((r - l) / k, (b - t) / k); if (r - l < 64 || b - t < 64) return;
-    if (full != was) {
-        was = full; win.styleMask = full ? NSWindowStyleMaskBorderless : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
-        NSApp.presentationOptions = full ? NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock : NSApplicationPresentationDefault;
-        [win makeFirstResponder:view]; view.frame = NSZeroRect; if (getenv("BEHIND")) [win orderBack:nil];
-    }
-    NSRect scr = win.screen ? win.screen.frame : NSScreen.mainScreen.frame;
-    if (full && !NSEqualRects(win.frame, scr)) [win setFrame:scr display:YES];
-    if (NSEqualSizes(view.frame.size, s)) return;
-    if (!full) { [win setContentSize:s]; [win center]; }
-    NSSize c = win.contentView.bounds.size; view.frame = NSMakeRect(floor((c.width - s.width) / 2), floor((c.height - s.height) / 2), s.width, s.height); port_log("picture %d x %d, %s", r - l, b - t, full ? "full screen" : "in a window");
+double port_refresh(void) { NSInteger r = port_game_screen().maximumFramesPerSecond; return r > 0 ? (double)r : 60; }
+// The screen most of the window lies on. Not win.screen: while a Space changes on one display, that reports the other
+// display for a moment, and the window would be refitted for a screen it isn't on.
+static NSScreen *screen_of(NSWindow *w) {
+    NSScreen *best = nil; double most = 0; NSRect f = w.frame;
+    for (NSScreen *s in NSScreen.screens) { NSRect i = NSIntersectionRect(f, s.frame); if (i.size.width * i.size.height > most) most = i.size.width * i.size.height, best = s; }
+    return best ?: w.screen;
 }
-void port_fullscreen(int on) { full = on && !getenv("WINDOWED"); fit_window(); }
+NSScreen *port_game_screen(void) { return (win ? screen_of(win) : nil) ?: start_screen ?: NSScreen.mainScreen; }
+static double scale(void) { return port_pixels_per_point(port_game_screen()); }       // the panel's pixels in a point: a game pixel is one of them
+static int quiet(void) { return getenv("INPUT") || getenv("SHOT"); }          // a test: don't take the keyboard from the user
+// The picture. In a window, pixel for pixel with the screen's panel, or smaller where the window wouldn't fit on the
+// screen; in full screen, as large as the screen takes below the notch, keeping its shape, and pixel for pixel when it
+// fits within a pixel. Sizes are whole pixels of the window's backing.
+static int in_full_screen(void) { return win && (win.styleMask & NSWindowStyleMaskFullScreen); }
+static int tests_windowed(void) { return getenv("WINDOWED") || getenv("BEHIND"); }       // test runs never take the screen
+static int near(double a, double b) { return fabs(a - b) < 0.01; }
+static void place(NSScreen *s, int centred) {    // centred on s, or moved just enough to lie inside it, so a larger window doesn't spill onto another screen and take its scale
+    NSRect on = s.visibleFrame, f = win.frame; NSPoint o = centred ? NSMakePoint(round(NSMidX(on) - f.size.width / 2), round(NSMidY(on) - f.size.height / 2)) : f.origin;
+    o.x = fmax(on.origin.x, fmin(o.x, NSMaxX(on) - f.size.width)), o.y = fmax(on.origin.y, fmin(o.y, NSMaxY(on) - f.size.height));
+    if (!NSEqualPoints(o, f.origin)) [win setFrameOrigin:o];
+}
+static void fit_window(void) {
+    static int was_w, was_h, logged; int l, t, r, b; if (!win || !hle_window_screen_rect(win_h, &l, &t, &r, &b) || r - l < 64 || b - t < 64) return;
+    if (want_full >= 0 && !switching && win.visible && want_full != in_full_screen()) { switching = 1; [win toggleFullScreen:nil]; }
+    NSScreen *on = port_game_screen();      // the screen it is fitted for, and kept on
+    double k = port_pixels_per_point(on), bs = win.backingScaleFactor > 0 ? win.backingScaleFactor : 2, gw = (r - l) / k, gh = (b - t) / k; NSSize c;   // gw, gh: pixel for pixel, in points
+    int changed = r - l != was_w || b - t != was_h; was_w = r - l, was_h = b - t;
+    NSSize own = NSMakeSize((r - l) / bs, (b - t) / bs);         // the game's view: as many of the window's pixels as the game has, since mtld3d's back buffer follows them
+    if (!NSEqualSizes(view.frame.size, own)) {       // mtld3d measures the view through stage's scaling at once, so that goes first
+        stage.bounds = NSMakeRect(0, 0, stage.frame.size.width, stage.frame.size.height); view.frame = NSMakeRect(0, 0, own.width, own.height);
+    }
+    if (in_full_screen() || switching) c = win.contentView.bounds.size;
+    else {
+        NSSize most = [NSWindow contentRectForFrameRect:on.visibleFrame styleMask:win.styleMask].size;
+        double f = fmin(1, fmin(most.width / gw, most.height / gh)); c = NSMakeSize(round(gw * f * bs) / bs, round(gh * f * bs) / bs);
+        NSSize now = win.contentView.bounds.size; if (!near(now.width, c.width) || !near(now.height, c.height)) { [win setContentSize:c]; place(on, changed); }
+    }
+    double f = fmin(c.width / gw, c.height / gh); if (fabs(f - 1) * fmax(r - l, b - t) < 1) f = 1;
+    NSSize sz = NSMakeSize(round(gw * f * bs) / bs, round(gh * f * bs) / bs);
+    NSRect v = NSMakeRect(round((c.width - sz.width) / 2 * bs) / bs, round((c.height - sz.height) / 2 * bs) / bs, sz.width, sz.height), o = stage.frame;
+    if (near(o.origin.x, v.origin.x) && near(o.origin.y, v.origin.y) && near(o.size.width, v.size.width) && near(o.size.height, v.size.height) && NSEqualSizes(stage.bounds.size, view.frame.size) && logged) return;
+    stage.frame = v; stage.bounds = NSMakeRect(0, 0, view.frame.size.width, view.frame.size.height);
+    if (!switching) logged = 1, port_log("picture %d x %d %s, %.0f x %.0f pixels on the screen%s", r - l, b - t, in_full_screen() ? "in full screen" : "in a window", sz.width * k, sz.height * k, f == 1 ? ", pixel for pixel" : ", scaled");
+}
+void port_fullscreen(int on) { want_full = on && !tests_windowed(); fit_window(); }
+static void keep_full(int on) { if (!port_set_game_setting("Full Screen Mode", on)) port_log("full screen %d: the game's settings aren't ready, not kept", on); }
+// game pixels per point of the picture: the view's own, or the panel's before it has a size
+static double ratio_x(void) { int l = 0, t = 0, r = 0, b = 0; hle_window_screen_rect(win_h, &l, &t, &r, &b); double w = view.bounds.size.width; return w > 0 && r > l ? (r - l) / w : scale(); }
+static double ratio_y(void) { int l = 0, t = 0, r = 0, b = 0; hle_window_screen_rect(win_h, &l, &t, &r, &b); double h = view.bounds.size.height; return h > 0 && b > t ? (b - t) / h : scale(); }
 
 // ---- input: Mac events become the messages Windows would send
 static const uint8_t VK[128] = {                  // Mac key code -> virtual key (US layout positions)
@@ -247,7 +337,7 @@ static const uint8_t SC[256] = {                  // virtual key -> PC scan code
     [0x70]=59,[0x71]=60,[0x72]=61,[0x73]=62,[0x74]=63,[0x75]=64,[0x76]=65,[0x77]=66,[0x78]=67,[0x79]=68,[0x24]=71,[0x26]=72,[0x21]=73,[0x6D]=74,[0x25]=75,[0x27]=77,[0x6B]=78,[0x23]=79,[0x28]=80,[0x22]=81,[0x2D]=82,[0x2E]=83,[0x7A]=87,[0x7B]=88 };
 static void mouse(uint32_t msg, NSEvent *e) {
     NSPoint p = [view convertPoint:e.locationInWindow fromView:nil]; int l = 0, t = 0, r, b; hle_window_screen_rect(win_h, &l, &t, &r, &b);
-    hle_input_mouse(msg, l + (int)(p.x * scale()), t + (int)(p.y * scale()));
+    hle_input_mouse(msg, l + (int)floor(p.x * ratio_x()), t + (int)floor(p.y * ratio_y()));       // through the picture, wherever and however large it is
 }
 static void flags(NSEvent *e) {
     static NSUInteger was; NSUInteger now = e.modifierFlags; static const struct { NSUInteger m; uint8_t vk; } M[] = { { NSEventModifierFlagShift, 0xA0 }, { NSEventModifierFlagControl, 0xA2 }, { NSEventModifierFlagOption, 0xA4 } };
@@ -255,20 +345,20 @@ static void flags(NSEvent *e) {
     was = now;
 }
 static void scrolled(int begins, int fingers, int option, double dx, double dy) {          // in points; a mouse wheel's notch is 30. Fingers on a trackpad slide, a mouse's wheel turns
-    if (fingers && trackpad()) { port_slide(begins, option, dx, dy, view.bounds.size.height); return; }
+    if (fingers && trackpad()) { port_slide(begins, option, dx, dy, stage.frame.size.height); return; }
     static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
 }
 // tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk; frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window)", in game pixels (< in a text is backspace). They are posted as Mac events
 // and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart. "trackpad" is the menu's command. "slide dx dy", "glide dx dy" (after a slide), "pinch ratio", "twist degrees" and "wheel notches" act where the
 // pointer is, over 20 frames; AppKit has no way to make such events, so these start one step later.
 extern uint32_t port_frames; enum { SCRIPTED = 4242 }; static NSEventModifierFlags held;
-static void post_mouse(NSEventType ty, int x, int y) { double k = scale(); [NSApp postEvent:[NSEvent mouseEventWithType:ty location:[view convertPoint:NSMakePoint(x / k, y / k) toView:nil] modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO]; }
+static void post_mouse(NSEventType ty, int x, int y) { [NSApp postEvent:[NSEvent mouseEventWithType:ty location:[view convertPoint:NSMakePoint((x + 0.5) / ratio_x(), (y + 0.5) / ratio_y()) toView:nil] modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO]; }
 static void post_key(int vk, int down) { unsigned short c = 0; while (c < 127 && VK[c] != vk) c++; [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:c] atStart:NO]; }
 static void scripted(const char *s) {
     static size_t at; static int up, x, y, kind; int n; unsigned f; char w[16];       // kind: 0 key, 1 left, 2 right
     enum { FRAMES = 20 }; static int left, glides; static double gx, gy, ratio, degrees; static uint32_t last;
     if (left) {
-        if (port_frames == last) return; last = port_frames; double k = scale() * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, held != 0, gx / k, gy / k);
+        if (port_frames == last) return; last = port_frames; double shown = stage.frame.size.width / view.bounds.size.width, kx = ratio_x() / shown * FRAMES, ky = ratio_y() / shown * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, held != 0, gx / kx, gy / ky);      // game pixels to points on the screen
         if (trackpad()) port_pinch(pow(ratio, 1.0 / FRAMES)), port_twist(degrees / FRAMES); left--; return;
     }
     if (up && port_frames > (uint32_t)up) { if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else post_key(x, 0); up = 0; return; }
@@ -280,8 +370,12 @@ static void scripted(const char *s) {
     else if (!strcmp(w, "trackpad")) [NSApp sendAction:@selector(switchTrackpad:) to:nil from:nil];      // the menu's command: on to off, and back
     else if (!strcmp(w, "battery30")) [NSApp sendAction:@selector(switchBattery30:) to:nil from:nil];  // the Settings window's checkbox
     else if (!strcmp(w, "battery")) setenv("ON_BATTERY", s + at + n + 1, 1);
+    else if (!strcmp(w, "full")) [NSApp sendAction:@selector(toggleFullScreen:) to:delegate from:nil];      // the menu's command (not with BEHIND or WINDOWED)
+    else if (!strcmp(w, "screen")) { int i = atoi(s + at + n); NSArray *all = NSScreen.screens; if (i >= 0 && i < (int)all.count) { NSRect v = [all[i] visibleFrame]; [win setFrameTopLeftPoint:NSMakePoint(v.origin.x + 20, NSMaxY(v) - 20)]; } }   // as if dragged onto screen i (0 has the menu bar)
+    else if (!strcmp(w, "size")) { int sw = 0, sh = 0; sscanf(s + at + n, "%d %d", &sw, &sh); choose_size(sw, sh); }    // as the Settings window's menu; "size default" is the game's own
     else if (!strcmp(w, "settings")) {          // a picture of the Settings window, without showing it
-        make_settings(NSApp.delegate); settings_state(); NSView *v = settings.contentView; [v layoutSubtreeIfNeeded]; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
+        make_settings(delegate); settings_state(); NSView *v = settings.contentView;
+        for (NSMenuItem *i in size_menu.itemArray) if (!i.separatorItem) port_log("size menu: %s%s", i == size_menu.selectedItem ? "[tick] " : "", i.title.UTF8String); [v layoutSubtreeIfNeeded]; NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:r];
         [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s/work/port/settings.png", port_root] atomically:YES];
     }
     else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
@@ -360,13 +454,17 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         port_seconds(); [NSUserDefaults.standardUserDefaults registerDefaults:@{ BATTERY30: @YES, THINK_RATE: @30, REST: @YES }];
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m; NSApp.mainMenu = bar;
+        delegate = [GameDelegate new]; NSApp.delegate = delegate;
+        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m;
+        NSMenu *vm = [[NSMenu alloc] initWithTitle:@"View"]; NSMenuItem *fs = [vm addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+        fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; fs.target = delegate; [bar addItemWithTitle:@"View" action:nil keyEquivalent:@""].submenu = vm;
+        NSApp.mainMenu = bar;
         [NSApp finishLaunching];
     }
     struct sigaction sa = { 0 }; sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_ONSTACK; static char alt[1 << 20]; stack_t ss = { alt, sizeof alt, 0 }; sigaltstack(&ss, 0);
     int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT }; for (int i = 0; i < 6; i++) sigaction(sigs[i], &sa, 0);
     hle_mem_init(); win32hle_trace = port_trace("calls");
-    NSScreen *scr = NSScreen.mainScreen; port_screen_w = (int)(scr.frame.size.width * scr.backingScaleFactor), port_screen_h = (int)(scr.frame.size.height * scr.backingScaleFactor); if (port_screen_w < 800) port_screen_w = 1280, port_screen_h = 800;
+    start_screen = NSScreen.mainScreen; port_screen_panel(&port_screen_w, &port_screen_h); if (port_screen_w < 800) port_screen_w = 1280, port_screen_h = 800;      // the panel of the screen the game opens on
     const char *sz = getenv("SIZE"); if (sz) sscanf(sz, "%dx%d", &port_screen_w, &port_screen_h);
     const win32hle_shim *ours[] = { port_user, port_wide, port_misc, port_crt, port_gdi, port_audio, port_dinput, port_trackpad, port_animtables, port_skeleton_shims, port_pulse_shims, port_draw_shims }, *theirs[] = { win32hle_dinput, win32hle_dsound, win32hle_kernel32, win32hle_kernel32_ext, win32hle_kernel32_crt, win32hle_module, win32hle_user32, win32hle_winmm, win32hle_ole32, win32hle_advapi32, win32hle_wsock32 };
     for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) win32hle_register(ours[i]);

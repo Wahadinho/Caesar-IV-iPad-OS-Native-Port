@@ -115,14 +115,12 @@ static void monitor(int wide) {
 }
 static void u_GetMonitorInfoA(void) { monitor(0); }
 static void u_GetMonitorInfoW(void) { monitor(1); }
-static void display_mode(int wide) {                                      // (device, mode, &DEVMODE)
-    static const int M[][2] = { { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1440, 900 }, { 1600, 900 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 } };
-    int i = (int)A32(1), n = 0, w = 0, h = 0;
-    if (i < 0) w = port_screen_w, h = port_screen_h;
-    else { for (size_t k = 0; k < sizeof M / sizeof *M; k++) if (M[k][0] <= port_screen_w && M[k][1] <= port_screen_h && n++ == i) w = M[k][0], h = M[k][1]; if (!w && n == i) w = port_screen_w, h = port_screen_h; if (!w) RET(0, 3); }
-
+int port_screen_sizes(int (*out)[2], int max); void port_screen_panel(int *w, int *h); int port_screen_hz(void);
+static void display_mode(int wide) {                                      // (device, mode, &DEVMODE): the list Direct3D gives (screen.m); -1 is the desktop's
+    int s[96][2], n = port_screen_sizes(s, 96), i = (int)A32(1), w, h;
+    if (i < 0) port_screen_panel(&w, &h); else if (i < n) w = s[i][0], h = s[i][1]; else RET(0, 3);
     uint32_t tail = A32(2) + (wide ? 168 : 104);                  // dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency
-    MEM32(A32(2) + (wide ? 72 : 40)) = 0x5C0000; MEM32(tail) = 32, MEM32(tail + 4) = w, MEM32(tail + 8) = h, MEM32(tail + 12) = 0, MEM32(tail + 16) = 60;
+    MEM32(A32(2) + (wide ? 72 : 40)) = 0x5C0000; MEM32(tail) = 32, MEM32(tail + 4) = (uint32_t)w, MEM32(tail + 8) = (uint32_t)h, MEM32(tail + 12) = 0, MEM32(tail + 16) = (uint32_t)port_screen_hz();
     RET(1, 3);
 }
 static void u_EnumDisplaySettingsA(void) { display_mode(0); }
