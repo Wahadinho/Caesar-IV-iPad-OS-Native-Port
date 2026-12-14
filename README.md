@@ -13,24 +13,92 @@ Some known gaps: typed letters follow the US keyboard layout, and a few dozen Wi
 ## What you need
 
 - A Mac with Apple silicon
-- Xcode's command line tools
-- Rust, to build mtld3d
-- Python 3 with `capstone`, `pefile` and `unicorn`
-- Ghidra and a Java runtime (both from Homebrew), for the analysis step
-- Caesar IV, installed from GOG
+- Xcode's command line tools (`xcode-select --install`)
+- Python 3 from Homebrew (`brew install python`; 3.14 was tested, macOS's own 3.9 was not)
+- [rustup](https://rustup.rs), to build mtld3d with Rust 1.100
+- Caesar IV, installed from GOG, and Microsoft's `d3dx9_29.dll` from the same installation (see step 2)
+- About 4 GB of free space, an internet connection for the Python packages and Rust crates, and for one step about 20 GB of memory (see step 5)
+
+Ghidra is not needed to build. Only one test uses it (see [Build from scratch](docs/playable-results.md#build-from-scratch)).
 
 ## Building
 
-The steps from a fresh clone are still being written up and haven't been tested end to end yet. What exists so far:
+These steps were tested end to end from a fresh clone on 14 December 2026, on an M4 Max. Run them in one Terminal window, one block after another: later blocks use the `PY` and `P` that step 3 sets. The whole build took 35 minutes there, most of it in step 5.
+
+**1. The repository and the Python tools.** The package versions are the ones tested.
 
 ```sh
 git clone --recurse-submodules https://github.com/ostoich/caesar4-mac.git
 cd caesar4-mac
 python3 -m venv work/venv
-work/venv/bin/pip install capstone pefile unicorn
+work/venv/bin/pip install capstone==5.0.9 pefile==2024.8.26 unicorn==2.1.4
 ```
 
-Copy the installed game folder to `original/game`. Then follow [Build from scratch](docs/playable-results.md#build-from-scratch). `port/play.sh` plays the game with sound.
+**2. Your copy of the game.** Copy the installed game folder to `original/game`. The game also needs `d3dx9_29.dll`, which its installer puts in Windows' own folder rather than the game's: copy it to `original/d3dx9_29.dll`. With CrossOver, both are in the game's bottle (set `B` to your bottle's folder):
+
+```sh
+B="$HOME/Library/Application Support/CrossOver/Bottles/Caesar IV/drive_c"
+mkdir -p original
+cp -R "$B/GOG Games/Caesar IV" original/game
+cp "$B/windows/system32/d3dx9_29.dll" original/d3dx9_29.dll
+```
+
+On a 64-bit Windows PC it would be in `C:\Windows\SysWOW64` (not tried). The tested file is Microsoft's version 9.11.519.0000, and `md5 original/d3dx9_29.dll` gives `99f4fc172a5ace36cf00aa7038d23f2c`. It comes from `Feb2006_d3dx9_29_x86.cab` in Microsoft's DirectX End-User Runtime; taking it from there was not tested.
+
+**3. Find the game's functions** (about 3 minutes). The game's sections are marked as data by its copy protection, so the analysis works on a copy with corrected headers. The functions come from the game's C++ type information, its tables of virtual functions and its exception tables, then one function that only a pointer leads to.
+
+```sh
+PY=work/venv/bin/python
+P=third_party/pcrecomp/tools
+mkdir -p work/lift
+$PY tools/make_analysis_copy.py original/game/CaesarIV.exe work/lift/C4a.exe
+$PY $P/cpp/rtti.py work/lift/C4a.exe -o work/lift/rtti.json --seeds work/lift/rtti_seeds.json --names work/lift/rtti_names.json
+$PY $P/cpp/vtable_scan.py work/lift/C4a.exe --seeds work/lift/vt_seeds.json -o work/lift/vtables.json
+$PY -c "import json; json.dump(sorted({e['address'] for f in ('rtti', 'vt') for e in json.load(open(f'work/lift/{f}_seeds.json')) if 0x401000 <= e['address'] < 0x9959aa} | {0x6ac89f}), open('work/lift/seeds.json', 'w'))"
+$PY tools/make_analysis_copy.py original/game/CaesarIV.exe work/lift/C4l.exe game-only
+$PY tools/eh_seeds.py original/game/CaesarIV.exe work/lift/seeds.json work/lift/seeds_all.json
+$PY $P/disasm/disasm32.py work/lift/C4l.exe --seed-functions work/lift/seeds_all.json -o work/lift/functions.json > work/lift/disasm.log
+$PY tools/add_function.py 726FD0
+```
+
+**4. Translate the game to C and compile it** (about 4 minutes). `tools/patch_game.py` fixes some of the game's own bugs in `work/lift/C4l.exe` first. The game is compiled twice: `fast` for the one-thread program, `mt` for the one `port/play.sh` plays. `port/lift_cc.sh` prints `FAIL <file>` for a file that doesn't compile.
+
+```sh
+$PY tools/patch_game.py
+$PY tools/run_lift.py work/lift/C4l.exe work/lift/functions.json work/lift/gen2 > work/lift/lift.log
+port/lift_cc.sh work/lift/gen2 work/lift/fast -Ithird_party/pcrecomp/runtime/win32hle
+port/lift_cc.sh work/lift/gen2 work/lift/mt -Ithird_party/pcrecomp/runtime/win32hle -DRECOMP_THREADS
+```
+
+**5. Translate the game's DLLs and compile them** (about 30 minutes, nearly all for `d3dx9_29`). Each DLL gets its own address in the game's memory. Finding the functions of `d3dx9_29` takes 23 minutes on one core and held about 20 GB of memory; a Mac with less memory was not tried.
+
+```sh
+$PY tools/lift_dll.py original/game/granny2.dll granny2 50000000
+$PY tools/lift_dll.py original/d3dx9_29.dll d3dx9_29 51000000
+$PY tools/lift_dll.py original/game/Mss32.dll mss32 21100000
+$PY tools/lift_dll.py original/game/Miles/mssmp3.asi mssmp3 22000000
+$PY tools/lift_dll.py original/game/binkw32.dll binkw32 30000000
+for d in granny2 d3dx9_29 mss32 mssmp3 binkw32; do
+  port/lift_cc.sh work/lift/dll/$d work/lift/dll/$d/fast
+  port/lift_cc.sh work/lift/dll/$d work/lift/dll/$d/mt -DRECOMP_THREADS
+done
+```
+
+**6. Build mtld3d**, Direct3D 9 on Metal (under a minute once its crates are downloaded). It needs Rust 1.100 or newer.
+
+```sh
+rustup toolchain install 1.100 --profile minimal
+make -C third_party/mtld3d RUST_STABLE=1.100 native-d3d
+```
+
+**7. Build the game** (under a minute). The first command builds `work/port/caesar4`, which uses one thread; the second builds `work/port/caesar4-mt`, which also uses the other cores.
+
+```sh
+make -f port/Makefile -j8
+make -f port/Makefile THREADS=1 -j8
+```
+
+**Play** with `port/play.sh`. It plays `work/port/caesar4-mt`, with sound and no time limit; the log goes to `work/port/play.log`. Your settings and saves go to `work/port/user`; the game's own folder is never written to.
 
 `original/` and `work/` are ignored by git. Keep it that way: they hold the game and the code translated from it.
 

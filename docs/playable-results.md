@@ -171,15 +171,31 @@ Two faults were found and fixed on the way. A window that can't be resized kept 
 
 ## Build from scratch
 
-1. `work/venv/bin/python tools/patch_game.py`
-2. `work/venv/bin/python tools/run_lift.py work/lift/C4l.exe work/lift/functions.json work/lift/gen2`
-3. `port/lift_cc.sh work/lift/gen2 work/lift/fast -Ithird_party/pcrecomp/runtime/win32hle`
-4. For each of `granny2`, `d3dx9_29`, `mss32`, `mssmp3` and `binkw32`: `tools/lift_dll.py <dll> <name> <base>`, then `port/lift_cc.sh work/lift/dll/<name> work/lift/dll/<name>/fast`
-5. `port/go.sh`, which builds the rest and runs the game for 60 seconds
+The commands are in the README's [Building](../README.md#building) section, which a new player follows. What they make, in five parts:
 
-After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/patch_runtime.py`, repeat steps 3 and 4. Both sides must agree on where registers are kept.
+1. **The function list**, `work/lift/functions.json` (README step 3). The ActiveMARK wrapper marks every section of `CaesarIV.exe` as writable uninitialised data, so pcrecomp's `rtti.py` and `vtable_scan.py` find nothing in it (0 classes). They read `work/lift/C4a.exe`, a copy with corrected section headers. The disassembler reads `work/lift/C4l.exe`, which also marks the wrapper's own code as data, so only the game is translated. Its seeds are the virtual functions from RTTI and the vtable scan inside the game's code, the C runtime's entry point 0x6AC89F, and every exception funclet and handler stub (`tools/eh_seeds.py`): 33,526 in all. `tools/add_function.py 726FD0` then adds a function that only a stored pointer leads to (`tools/missed_callbacks.py` finds such pointers after translating).
+2. **The translated game**, `work/lift/gen2`: `tools/patch_game.py`, then `tools/run_lift.py` (README step 4). The function list is made from the unpatched copy, as it was here.
+3. **The game's objects**, `work/lift/fast` and `work/lift/mt`: the two `port/lift_cc.sh` lines of README step 4.
+4. **The DLLs**, each translated at its own base by `tools/lift_dll.py` into `work/lift/dll/<name>`, then compiled into `fast` and `mt` beside it (README step 5). `d3dx9_29.dll` is not in the game's folder: the game's installer runs Microsoft's DirectX setup, which puts it in Windows' `system32` (in CrossOver's bottle: `drive_c/windows/system32`).
+5. **The programs**: mtld3d with `make -C third_party/mtld3d RUST_STABLE=1.100 native-d3d` (its `rust-version` is 1.100, so an older `stable` fails), then `make -f port/Makefile` for `work/port/caesar4` and `make -f port/Makefile THREADS=1` for `work/port/caesar4-mt`. `port/go.sh` runs the first make and then the game for 60 seconds.
 
-`make -f port/Makefile THREADS=1` builds a second program, `work/port/caesar4-mt`, in which each thread has its own registers. Steps 3 and 4 must first be compiled into `mt` folders with `-DRECOMP_THREADS`. Run it with `BIN=work/port/caesar4-mt port/run.sh`. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md). Since 12 December 2026 `port/play.sh` plays this program, so rebuild it with `make -f port/Makefile THREADS=1` after a change; `BIN=work/port/caesar4 port/play.sh` plays the one-thread build.
+After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/patch_runtime.py`, repeat steps 3 and 4 (the `port/lift_cc.sh` lines only). Both sides must agree on where registers are kept.
+
+`work/port/caesar4-mt` gives each thread its own registers, so its translated code is compiled into the `mt` folders with `-DRECOMP_THREADS`. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md). Since 12 December 2026 `port/play.sh` plays this program, so rebuild it with `make -f port/Makefile THREADS=1` after a change; `BIN=work/port/caesar4 port/play.sh` plays the one-thread build, and `BIN=work/port/caesar4-mt port/run.sh` runs it with a time limit.
+
+**Ghidra** is used only by `tools/ehdiff.sh`, whose `tools/ehdiff_prep.py` reads `work/ghidra/functions.tsv`. After README step 3, with `brew install ghidra` (it brings its own Java), this makes it in about 5 minutes. The "Failed to disassemble" errors in its log are expected.
+
+```sh
+mkdir -p work/ghidra
+"$(brew --prefix)/opt/ghidra/libexec/support/analyzeHeadless" "$PWD/work/ghidra" C4a -import "$PWD/work/lift/C4a.exe" -scriptPath "$PWD/tools/ghidra" -postScript ExportFuncs.java "$PWD/work/ghidra/functions.tsv" > work/ghidra/analyze.log 2>&1
+```
+
+**Tested from a fresh clone** on 14 December 2026, on the M4 Max: once step by step, then again in a second clone by running the README's command blocks in order, unchanged except for the bottle's folder. The second build took 35 minutes, made the same files as the first (`d3dx9_29` too), and its `caesar4-mt` reached the main menu. The steps that weren't written down before (the function list, `d3dx9_29.dll`, the DLLs' bases, Rust 1.100) were taken from the first session's commands of 11 December.
+
+- **Same files.** Everything the steps make came out byte for byte as in the working folder: the seeds, `functions.json` before and after `add_function.py`, the patched `C4l.exe`, all 284 files of `work/lift/gen2`, and the function lists and C of `granny2`, `mss32`, `mssmp3` and `binkw32`. `rtti.json` lists its classes in another order; the build doesn't read it.
+- **Except `d3dx9_29`.** The working folder's function list for it was made on 11 December before the last two changes to the seeds in `tools/lift_dll.py`: jump-table arms left out, and rows of pointers inside code, for Miles' mixers. After them only its C was made again (`RELIFT=1`), while `mss32` was translated again in full. The script now gives 4,664 seeds, and 18,510 functions and labels instead of 18,219. Seven labels of the old list fall inside functions that now start a few bytes earlier. With the new translation both programs reach the main menu, the one-thread program also with an empty settings folder (at the display's own size), and Caralis Progress loads and runs at Normal speed in `caesar4-mt`.
+- **Times**, with other steps running beside some of them: finding the game's functions 2.2 minutes, translating it 69 s, compiling it 64 s (`fast`) and 80 s (`mt`); the DLLs 23 minutes for `d3dx9_29` and under 15 s each for the others, compiling `d3dx9_29` 6 minutes; mtld3d 27 s with its crates already downloaded; `make` a few seconds each. Space: 1.3 GB for the game's copy, 1.1 GB in `work/`, 0.7 GB for mtld3d's build and 0.6 GB for Rust 1.100.
+- **Not tried:** a Mac with less memory than 128 GB (finding `d3dx9_29`'s functions held 20 GB), a Mac without Homebrew's tools already installed, `d3dx9_29.dll` from Microsoft's runtime or from Windows, and an Intel Mac.
 
 ## Frame limit
 
