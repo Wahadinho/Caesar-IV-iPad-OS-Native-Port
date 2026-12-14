@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. No code was written for it.
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`).
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -27,7 +27,7 @@ Sources: **(C)** read from the game's data or the translated code, **(P)** from 
 
 - a screen, by the game's form number: 11 is the city (`C4 Main Game Form`), 7 the empire map, 40 the scenario editor;
 - a key, as a DirectInput key code;
-- up to three modifier slots. 0x7FFF means none. 0xE0 and 0xE1 look like Control and Shift: Control-S is QuickSave and Shift-Delete kills the selected units;
+- up to three modifier slots. 0x7FFF means none. 0xE0 is either Control, 0xE1 either Shift, 0xE2 either Alt (Option): Control-S is QuickSave and Shift-Delete kills the selected units;
 - a "held" flag for actions that last while the key is down (scrolling, zooming);
 - the action's name. `sub_00846AA0` turns each name into the object that does it (for example `EEUIEMGPauseGame`, `TGameSpeedHotkey`, `TResetCamera`). Its list has 52 names.
 
@@ -52,23 +52,28 @@ In the city:
 | Control-F, Control-H | SelectNextInFamily, SelectHome | The next building of the same kind; the home of the selected walker |
 | `,` and `.` | FollowUnitWatchZoom, FollowUnitNoWatchNoZoom | Follows the selected walker, with or without zooming in |
 | Control (held) | UnconstrainDrag | While dragging; by its name, frees the shape of a drag |
-| `` ` `` (held) | EnableMouseMovement | By its name, lets the mouse move the camera (to be checked) |
+| `` ` `` (held) | EnableMouseMovement | While held, the mouse turns the camera: on press the pointer stops moving the map, while held the camera turns, on release the pointer is freed |
 | Return, keypad Enter | DisplayChat | Chat, in online games |
-| Delete, Shift-Delete | KillAllUnits, KillAllSelectedUnits | To be checked; see "Decisions", 4 |
+| Delete, Shift-Delete | KillAllUnits, KillAllSelectedUnits | Removes all soldiers, or the selected ones, at once, without asking (step 0) |
 
 On the empire map, Esc opens the options, F2 goes back to the city and F4 opens the chief advisor. The scenario editor has its own Esc, zoom, scroll, Home, save, load and Control keys. F9 and Print Screen take a picture on every screen.
 
 ### Known to the game but bound to no key (C)
 
 - **AdminReport, PeopleReport, ResourcesReport**: the three report panels (`TReportButton`). These are ready for keys with no new code beyond the table.
-- **TogglePerspective** (`EEUIEMGTogglePerspective`) and **ToggleUI** (`TToggleUIRender`, which by its name stops drawing the whole interface). Step 0 checks what each does.
+- **TogglePerspective** (`EEUIEMGTogglePerspective`) does nothing: its action returns at once (step 0). Not offered.
+- **ToggleUI** (`TToggleUIRender`) calls one function, by its name the interface's drawing on or off. U (ToggleMainGameUI) already hides the panels. Not offered until tried.
 - **FollowUnitNoWatchZoom**: the fourth way of following a walker.
 - Nine developer views and counters (`ToggleDevMipmapView` and others). Not offered.
 
-### Keys outside the table (C, to be confirmed in step 0)
+### Keys outside the table (C, checked in step 0)
 
-- The classes `EEUIEHKSelectGroup`, `EEUIEHKCreateGroup`, `EEUIEHKAddSelectionToGroup` and `EEUIEHKUnitSelection` suggest keys for groups of soldiers, wired in the code rather than in the table, probably the digits.
-- Text fields (a save's name, the governor's name, chat) take letters through Windows' character messages, not through the table.
+The city's screen adds its own bindings in its code, on two layers:
+
+- **Always on: the soldiers' groups, on the digits 1 to 0.** A digit selects its group, Shift-digit adds the selection to it, Control-digit makes it, and Option-digit selects it in a second way. So the digits aren't free.
+- **On only with a setting no screen shows:** S sound on or off, F7 and F8 with or without Shift for the volumes (held), T and Shift-T the terrain's labels, and `` ` `` to turn the camera. They come on when `CaesarIV.ini`'s `Starting Keyboard Layout` is 1 or 2. It is 0 as shipped, and in your file.
+
+Text fields (a save's name, the governor's name, chat) take letters through Windows' character messages, not through the table. While one has the focus, no binding fires (step 0).
 
 ### No screen for keys in the game (C)
 
@@ -131,7 +136,7 @@ While a text field has the focus, nothing is caught: every key goes to the game 
 ### The routes weighed
 
 **T: the game's own table, rewritten.**
-- **How:** after the game loads the table, the port replaces the bindings in memory with yours. It does so again on every change in the Settings window. Mac key codes become DirectInput codes; Control and Shift become 0xE0 and 0xE1 (and Option probably 0xE2).
+- **How:** after the game loads the table, the port replaces the bindings in memory with yours. It does so again on every change in the Settings window. Mac key codes become DirectInput codes; Control, Shift and Option become 0xE0, 0xE1 and 0xE2. Step 0 found the game's own setters for a live binding's key and modifiers, and its function that adds a binding to a screen.
 - **Fallback, if the bindings in memory prove hard to replace:** the port writes its own `dbuihotkey.dat` into the save folder. The game reads it in place of its own, since the save folder lies over the game's folder and reads look there first (P). A change then waits for the next start.
 - **Risk: low**, once the bindings' layout in memory is known. A wrong layout means wrong keys or a crash at a key press. It is guarded the way `trackpad.c` is: if the game isn't the version we know, the port keeps the game's own table and logs it.
 - **Gains:** each key's meaning on each screen, held keys and typing all work as the game does them.
@@ -139,7 +144,7 @@ While a text field has the focus, nothing is caught: every key goes to the game 
 
 **P: pressing the game's control.**
 - **How:** the port finds the live control by its form and number, from the game's control table. It checks the control is shown and enabled. Then it calls the function a mouse click on it calls, which runs the control's events from `dbuicontrolevents.dat`. For a building, the port presses its menu's button, then the building's button a frame later.
-- **Risk: medium.** One function has to be found for all buttons, plus whatever radio buttons and check boxes need (step 0). Pressing a button that isn't shown might confuse the game, so the port presses only what a player could click: shown, enabled, with its panel open. Locked buildings stay locked.
+- **Risk: medium.** Step 0 found the press: the same steps a mouse release runs on any button, radio button or check box, which the game itself uses to press a radio button from its code. Pressing a button that isn't shown might confuse the game, so the port presses only what a player could click: shown, enabled, with its panel open. Locked buildings stay locked.
 - **Gains:** everything a click does happens: the sound, the highlight, the cost shown, the menu's own state, and tutorials that wait for a click. No coordinates are used, so every game size and full screen work. The pointer stays where it is, so a building's outline appears under the pointer, not at the button.
 - **Test:** the key and a scripted click on the same button must give the same log line and the same picture. For example, at 1280 × 800, the Slow key against `INPUT="... click 1124 777"`.
 
@@ -181,12 +186,7 @@ Tests set `PORT_USER` and `FPS=60`, as other scripted runs do. Each test then ha
 
 **Why the ini:** one place for the game's settings and its keys; it travels with the save folder, and with a player's folder when the installer comes; tests get their own with `PORT_USER`, so they never touch your map; and it is a text file you can read.
 
-**To be checked in step 0 (item 5):**
-- that the game keeps entries it doesn't know when it saves the file. A few odd entries in it, such as `Load` with `Game Name`, suggest it keeps whatever it read, but that isn't checked;
-- what the game's own "Restore Defaults" button does to them;
-- how to add a new name to the store and set a text value. So far the port only sets numbers, under names the game made itself.
-
-**Fallback,** if the game drops entries it doesn't know: the port keeps the map in a file of its own beside it, `CaesarIV Keys.ini`, in the same form. It keeps the same advantages, as two files instead of one.
+**Checked in step 0 (item 5):** the game keeps entries it doesn't know when it writes the file, its "Reset Defaults" leaves them alone, and the port can read a text value under a new name through the store. So the fallback, a file of the port's own beside it, isn't needed. Details in "Step 0 results".
 
 Export and import of a map as a file would be easy to add later. It isn't proposed now.
 
@@ -194,11 +194,11 @@ Export and import of a map as a file would be easy to add later. It isn't propos
 
 - **All the game's own keys stay**, so habits from Windows still work.
 - **Second keys that a MacBook has**, for the game's keys it lacks: slower `-`, faster `=`.
-- **A small set for the most used new actions**, on keys the game leaves free in the city: B C E F G H J K M N O Q R T V X Y Z, `-` `=` `;` `'` `/` `\`, and the digits if step 0 finds the soldiers' groups don't use them.
+- **A small set for the most used new actions**, on keys the game leaves free in the city: B C E F G H J K M N O Q R T V X Y Z, `-` `=` `;` `'` `/` `\`. The digits are taken by the soldiers' groups (step 0).
 
 | Action | Proposed key |
 |---|---|
-| Slow, Normal, Fast | 1, 2, 3, if step 0 finds them free; otherwise chosen with you then |
+| Slow, Normal, Fast | Unbound (proposed): the digits are taken, `-` and `=` step through the speeds, and the Game menu has all three. To settle with you |
 | Turn left, right (held) | Q, E |
 | Tilt up, down (held) | R, F |
 | Roads | X |
@@ -208,7 +208,7 @@ Export and import of a map as a file would be easy to add later. It isn't propos
 
 Every other action starts unbound.
 
-**One exception to keeping the game's keys:** Delete (KillAllUnits) and Shift-Delete (KillAllSelectedUnits) start unbound if step 0 finds they remove soldiers without asking. Delete is fn-Backspace on the MacBook, easy to hit by mistake. Both stay mappable.
+**One exception to keeping the game's keys:** Delete (KillAllUnits) and Shift-Delete (KillAllSelectedUnits) start unbound, since step 0 found they remove soldiers without asking. Delete is fn-Backspace on the MacBook, easy to hit by mistake. Both stay mappable.
 
 **The Game menu's Command shortcuts (proposed):** Command-S quick save, Command-Shift-S Save…, Command-O Load…, Command-Z undo. Pause and the speeds get no Command shortcut by default; the menu shows their keys from the map.
 
@@ -265,7 +265,7 @@ Each item runs its action from the list, the same way its key does. It shows the
 
 Every step ends with its check run and a commit. As before, each step starts only once you agree to it.
 
-**Step 0. Research, reading only (1 to 2 days, E).** To be found and written down as named addresses, the way `trackpad.c` names its own:
+**Step 0. Research, reading only (1 to 2 days, E). Done 14 December 2026; see "Step 0 results".** To be found and written down as named addresses, the way `trackpad.c` names its own:
 
 1. **The bindings in memory:** where the game keeps them after loading, their layout, and whether it reads the file only once. Also how a key press finds a binding (screen, modifiers, held keys), and whether bindings are skipped while a text field has the focus.
 2. **The keys outside the table:** the soldiers' groups, and what TogglePerspective, ToggleUI, EnableMouseMovement and KillAllUnits do.
@@ -315,7 +315,124 @@ Every step ends with its check run and a commit. As before, each step starts onl
 
 **Step 8. By hand.** You play a session with only the MacBook's keyboard and trackpad. The actions you missed or found clumsy decide the final defaults.
 
-**In all: about 11 to 14 working days (E).** Steps 2 to 4 depend on step 0's answer for route P. If no press function can be found, those steps use P′ and take about a day longer each, for the visibility checks and moving the pointer back.
+**In all: about 11 to 14 working days (E).** Steps 2 to 4 depended on step 0's answer for route P. It found the press, so they don't need P′.
+
+## Step 0 results (14 December 2026)
+
+Read from the translated code (C) and seen in test runs (R). The addresses are the game's own. `port/hotkeys.c` names the ones the trace uses, as `trackpad.c` names its own. "Likely" marks what step 2, 3 or 4 must still see in a run before relying on it.
+
+### 1. The bindings in memory, and how a key finds one
+
+- **Read once, at start** (C). `0x847F70` opens `db\dbuihotkey.dat` and `0x847DE0` reads it. For each binding, `0x846AA0` makes the action's objects from its name, and `UIForm::AddHotKey` (`0x5827F0`) adds it to its screen's form. The file isn't read again.
+- **A binding is a `UIHotKey`** (C), 0x38 bytes, its function table at `0x99DE5C`:
+  - +8: the key, as the keyboard's key object. The keyboard (`ISKeyboard` at `[0xB96F10]`) keeps one for each DirectInput code, in the array at +0x10.
+  - +0xC, +0x10, +0x14: up to three modifier keys. +0x2C: the modifiers as a mask (1 Shift, 2 Control, 4 Alt).
+  - Four actions: +0x1C on press, +0x24 while held, +0x20 on release, and +0x18 on the key object's own fourth test. The soldiers' digits use that fourth one for a second way of selecting.
+  - +0x34: on or off.
+  - Setters for a live binding: the key `0x5AB200`, a modifier `0x5AAEE0`, the actions `0x5AAE20`, `0x5AAEA0`, `0x5AAE60` and `0x5AADE0`.
+- **Kept per screen and layer** (C). A form holds a list of layers at +0x18, each a sorted list of bindings (`0x582670`). `0x57DBF0` turns a whole layer on or off.
+- **How a key finds one** (C). On a key, the front form's input step (`0x581630`, slot 12 of its table) first asks its focused control (form+0xFC) whether it takes keys. If it does, as a text field does, no binding fires and the key goes to that control. Otherwise it walks the layers from the top, calling each binding's check (`0x5AAF40`), and stops at the first that fires.
+- **Modifiers must match exactly** (C). A binding fires only when the keyboard's current mask (keyboard+0x1C) equals its own. So P doesn't fire with Shift held, and Shift-P can be a binding of its own.
+
+### 2. The keys outside the table
+
+- **The city's own bindings** (C, R) are added by its form's constructor (`0x72A180`), after the table is loaded:
+  - On layer 0: the soldiers' groups on 1 to 0 (`EEUIEHKSelectGroup`, `EEUIEHKAddSelectionToGroup` with Shift, `EEUIEHKCreateGroup` with Control, and `EEUIEHKSelectGroup` again with Option).
+  - On layer 1: S (`EEUIEMGToggleSound`), F7 and F8 with or without Shift (`EEUIEVolume`, held), T and Shift-T (`EEUIEMGToggleTerrainLabels`), and `` ` `` (turning the camera, as the table's EnableMouseMovement does).
+  - `0x729BF0` chooses the layers from `Starting Keyboard Layout` in `CaesarIV.ini` (read into `0xD1D330`): 0 turns layer 0 on and layer 1 off, 1 the reverse, 2 both. It is 0 as shipped and in your file.
+- **TogglePerspective** does nothing: its action (`0x7D1B40`) returns at once (C).
+- **ToggleUI** (`TToggleUIRender`) calls `0x725690`; not tried, so not offered yet (C).
+- **EnableMouseMovement**, the table's `` ` ``: on press `EEUIEDisableMouseMove`, while held `EEUIERotateCamera`, on release `EEUIEEnableMouseMove` (R). So while it is held, the mouse turns the camera.
+- **KillAllUnits and KillAllSelectedUnits** are both made from `EEUIEMGKillUnits`. Its action (`0x7D27B0`) goes over the units and removes each through the unit's own function, then settles the city's accounts. It opens no question (C; not tried in play). So Delete and Shift-Delete start unbound (decision 4).
+
+### 3. Pressing a control (C)
+
+- **The front form** is the last in the interface manager's list (`[0xD1B334]`, the list at +0x40 to +0x44). The city's form is at manager+0xC8; a form's number is at form+0x16C.
+- **A control by its name.** A control's name in `dbuicontrols.dat` (its ProgrammerCode, lowercased, UTF-16) hashes with FNV-1 to the key `0x591CD0` turns into the form's own number for it. `0x57E950` (form, number) returns the live control, or 0.
+  - Each record of `dbuicontrols.dat` is 0x210 bytes, followed by seven strings.
+  - The record holds the control's key across all forms at +0x14C (kept at control+0x58), its form at +0x150, its panel group at +0x154, its type at +0x15C and its number in its form at +0x160 (kept at control+0x4C).
+- **What a click runs.** A left press on a button (`0x5989A0`) takes the mouse: the form keeps the button at +0x100. The release (`0x5989E0`) does three things in turn:
+  - records the use for the scenario scripts (`0x58F120`);
+  - if the pointer is still on the button, calls its slot 57 (+0xE4), which a radio button and a check box each have their own of;
+  - queues the button's click event (`0x58D0F0`, event 1008). The queue runs later, from `0x589640`.
+- **Route P's press**, with no pointer and no coordinates:
+  1. Check the control is shown and enabled.
+  2. Call its slot 57.
+  3. Record the use (`0x58F120`).
+  4. Queue event 1008.
+
+  The game itself presses a radio button from its code this way (`0x4C0E00`: slot 60, then event 1008).
+- **The speed buttons** are controls 400 (pause), 402 (Slow), 401 (Normal) and 403 (Fast) of form 11. Their click event, "Toggle Game Speed" with −1, 0, 1 or 2, runs `0x7C9C30`, which sets the speed through `0x7C9AF0`.
+
+### 4. The state the dispatcher and checks read
+
+- **A dialog in front**: the front form isn't the city's (C).
+- **form+0x100 is the control holding the mouse** since a left press on it, not an open dialog (C, R). `port/trackpad.c` calls it `FORM_DIALOG`, which is wrong; a follow-up, not changed here.
+- **Typing**: the form's focused control (+0xFC) is a text field, `UIEditBox` (likely).
+- **Speed**: the city's form+0x214 holds 0 Slow, 1 Normal, 2 Fast. Paused is the byte at `[[[0xD1B344]+0x34]+0x15C]+0x11C` (C).
+- **Build tool**: the manager+0x100 holds the current tool. For a building, the building's type is at tool+0x4C, the same value as its button's +0x1E8 (likely). Roads and other dragged tools keep it elsewhere; step 3 finds where.
+- **Open panel**: `0xD1B248` holds the open build panel, the overlay sub-panel and the overlay menu (likely).
+- **Overlay**: the object at `[[0xD23B84]]` holds the current overlay's name hash, the previous one, and whether it is shown (likely).
+
+### 5. The settings store (C, R)
+
+- **Unknown entries are kept.** A test's `CaesarIV.ini` got `Mac Key PauseGame` = `P, Pause` and `Mac Keys` = `1`. Both stayed through two saves by the game:
+  - the port's own save of a new game size through the store;
+  - a normal quit after the game's own Settings screen, "Reset Defaults", its question answered Yes, and OK.
+
+  The game writes the file sorted by name, with a tab between name and value.
+- **"Reset Defaults" leaves them alone.** It asks "Are you sure you want to restore these settings to their default values?", then resets what that screen shows.
+- **Text values under new names.**
+  - The store (`0x4988C0`) keeps every value as text. `0x562EE0` (name, &text) gets one and `0x5631F0` (name, &text) sets one. The number functions the port uses today wrap these.
+  - A name is a text object, made by `0x401520` from a wide string and the game's text manager (`0x557000`). The game makes its own names, such as `Starting Keyboard Layout`, this way.
+  - The trace reads `Mac Keys` and `Mac Key PauseGame` this way (R). Writing is the same, then a save (`0x562B60`), as the port does for the game's size; step 1 is its first use.
+
+### The check
+
+`TRACE=hotkeys` changes nothing; without it no hook is installed. With it, the port:
+
+- hooks the binding check (`0x5AAF40`, through its slot in the `UIHotKey` table);
+- logs each binding that fires, once per press: the key, its modifiers and mask, and the classes of its four actions;
+- logs each change of the front form, and each control pressed with the mouse, with its form, number, key, name from `dbuicontrols.dat` and class;
+- reads the `Mac Key` test lines through the store once, at start.
+
+**The run** (R): the saved city Caralis (`port test.c4s`, copied into the test's own folder) at 1280 × 800.
+
+- `SIZE=1280x800` holds the game's size. Without it, the screen the window opens on decides the size, and the clicks miss.
+- The log is `work/port/hotkeys-on.log`.
+- The command:
+
+```
+SIZE=1280x800 BEHIND=1 NO_DIALOGS=1 FPS=60 T=100 TRACE=hotkeys PORT_USER=work/port/user-hotkeys SHOT=3400 \
+INPUT="200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click 324 645; 2300 click 1124 777; 2350 click 1156 777; 2400 key 80; 2460 key 80; 2520 key 107; 2580 key 109; 2640 key 49; 2700 key 192; 2760 key 32; 2820 key 32; 2880 key 85; 2940 key 85; 3000 key 84; 3060 key 119; 3120 key 83; 3180 key 80" port/run.sh
+```
+
+| Input | What the trace logged |
+|---|---|
+| At start | `Starting Keyboard Layout` 0; `Mac Keys` = `1`, `Mac Key PauseGame` = `P, Pause`, read through the store |
+| Load Saved Game, the save, Load | form 12, control 4 "MM Button2 Load Saved Game…" (`UIButton`); form 13, "SP_Load3 File List Box" (`UIFileListBox`), then "SP_Load5 Load Button"; then form 11, the city, in front |
+| Clicks on Slow and Normal | form 11, control 402 "Play speed slow button" and 401 "Play speed normal button" (`UIRadioButton`) |
+| P, three times | press: `EEUIEMGPauseGame` |
+| Keypad + and − | press: `TGameSpeedHotkey` |
+| 1 | press: `EEUIEHKSelectGroup`, and the fourth trigger `EEUIEHKSelectGroup` |
+| `` ` `` | press `EEUIEDisableMouseMove`, held `EEUIERotateCamera`, release `EEUIEEnableMouseMove` |
+| Space, twice | press: `TToggleLastOverlayState` |
+| U, twice | on release: `TToggleMainGameUI` |
+| T, F8 | nothing: layer 1 is off |
+| S | the table's scrolling (`TScrollHotKeyPress`, `…Hold`, `…Release`), not layer 1's sound key |
+
+**Pictures** (R):
+- The traced run's picture at frame 3400 differs from an untraced run's in 3.3% of its pixels.
+- Two untraced runs with the same input differ from each other in 69%: the camera stands a little apart, and a farm's stock differs. The city's simulation is paced by the clock (`port/pulses.c`), so scripted runs don't repeat to the pixel.
+- So the trace stays within the runs' own variation.
+
+### What step 0 changes for the next steps
+
+- **Route P has its press**, so P′ isn't needed. Steps 2 to 4 keep their estimates.
+- **Route T, in step 1:** the map changes the live bindings through the game's setters, and adds a second key with `AddHotKey` and the factory. The bindings the city adds in its code (the groups, layer 1) live in the same layers and can be found and changed the same way.
+- **Typing:** the game's own test decides whether the player is typing, which is whether the focused control takes keys. The port asks the same before it catches a key for a P, C or O action.
+- **Defaults:** the digits are taken, so section 4 proposes Slow, Normal and Fast unbound, for you to settle. Delete and Shift-Delete start unbound.
+- **A follow-up outside this plan:** `port/trackpad.c` names form+0x100 `FORM_DIALOG`, but it is the control holding the mouse. Only the front form gets input, so the city's input step doesn't run under a dialog anyway. The trackpad behaves right; only the name and its comment mislead.
 
 ## Decisions
 
@@ -324,10 +441,10 @@ Taken by you on 14 December 2026:
 1. **Only the Mac's own interface.** The game's menus, screens and look stay as they are. Keys are mapped in the Settings window and the Game menu, nothing more.
 2. **The map lives in `CaesarIV.ini`**, through the game's settings store (section 4). The fallback is a file of the port's own beside it, if step 0 finds the game drops entries it doesn't know.
 3. **Defaults:** the game's own keys, plus the small set in section 4.
-4. **Delete and Shift-Delete** start unbound if step 0 finds they remove soldiers without asking.
+4. **Delete and Shift-Delete** start unbound if step 0 finds they remove soldiers without asking. Step 0 found they do, so they start unbound.
 5. **A Game menu** with Command shortcuts is part of this plan (step 6).
 6. **The Settings window** gets toolbar panes: General, Keys and Trackpad.
 
-Still to settle when we get there: the digits for the speeds (after step 0), and the Game menu's Command shortcuts as proposed in section 4.
+Still to settle: the keys for Slow, Normal and Fast, since step 0 found the digits taken (section 4 proposes none by default), and the Game menu's Command shortcuts as proposed in section 4.
 
 Chosen here unless you say otherwise: keys are stored by position, not by the letter printed on them; two keys per action; the scenario editor gets no new actions; extra mouse buttons and game controllers aren't in this plan.

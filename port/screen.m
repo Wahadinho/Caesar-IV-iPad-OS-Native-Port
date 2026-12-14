@@ -65,7 +65,7 @@ int port_screen_sizes(int (*out)[2], int max) {
 // "Reset Defaults" and a settings file without the keys give: width 0xD1D080, height 0xD1D07C, full screen 0xD1D0E6.
 enum { STORE = 0x4988C0, GET_INT = 0x80EA60, SET_INT = 0x80E9A0, SAVE = 0x562B60 };
 static const struct { const char *name; uint32_t key; } KEYS[] = { { "Game Window Width", 0xD1CECC }, { "Game Window Height", 0xD1CEC8 }, { "Full Screen Mode", 0xD1CEF0 } };
-static uint32_t call_this(uint32_t fn, uint32_t self, int n, const uint32_t *a) {     // a __thiscall (or a __cdecl without arguments); the callee pops its arguments
+uint32_t port_call_this(uint32_t fn, uint32_t self, int n, const uint32_t *a) {     // a __thiscall (or a __cdecl without arguments); the callee pops its arguments
     uint32_t esp0 = g_esp;
     for (int i = n - 1; i >= 0; i--) PUSH32(g_esp, a[i]);
     PUSH32(g_esp, RECOMP_RETADDR); g_ecx = self;
@@ -78,14 +78,14 @@ static int ready(void) { return pthread_main_np() && MEM32(0xD1CECC) && MEM32(0x
 int port_game_setting(const char *name, int *v) {
     if (!ready()) return 0;
     uint32_t box = hle_va(hle_alloc(4)); MEM32(box) = 0; uint32_t a[2] = { key_of(name), box };
-    int found = (call_this(GET_INT, call_this(STORE, 0, 0, NULL), 2, a) & 0xFF) != 0; *v = (int)MEM32(box); hle_free(hle_ptr(box));
+    int found = (port_call_this(GET_INT, port_call_this(STORE, 0, 0, NULL), 2, a) & 0xFF) != 0; *v = (int)MEM32(box); hle_free(hle_ptr(box));
     return found;
 }
 int port_set_game_setting(const char *name, int v) {    // into the store, then CaesarIV.ini; 0 if the game isn't ready for it
     if (!ready()) return 0;
     int was; if (port_game_setting(name, &was) && was == v) return 1;
-    uint32_t a[2] = { key_of(name), (uint32_t)v }; call_this(SET_INT, call_this(STORE, 0, 0, NULL), 2, a);
-    call_this(SAVE, call_this(STORE, 0, 0, NULL), 0, NULL);
+    uint32_t a[2] = { key_of(name), (uint32_t)v }; port_call_this(SET_INT, port_call_this(STORE, 0, 0, NULL), 2, a);
+    port_call_this(SAVE, port_call_this(STORE, 0, 0, NULL), 0, NULL);
     port_log("game setting \"%s\" %d (was %d), written to CaesarIV.ini", name, v, was);
     return 1;
 }
