@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results").
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results").
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -167,7 +167,7 @@ While a text field has the focus, nothing is caught: every key goes to the game 
 - `do <action>`: runs an action through the dispatcher, as a key bound to it would (step 2).
 - `bind <action> = <keys>`: changes the test's map through the same code the Keys pane uses (step 1).
 - `keys`: a picture of the Keys pane, like `settings` (step 5).
-- `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera. Since step 1 it logs the bindings that fire, the screen in front, the controls pressed, and the game speed and pause; since step 2 also the keys the port catches, the controls it presses, and the degrees each held turn or tilt moved the view.
+- `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera. Since step 1 it logs the bindings that fire, the screen in front, the controls pressed, and the game speed and pause; since step 2 also the keys the port catches, the controls it presses, and the degrees each held turn or tilt moved the view; since step 3 the build tool, building type and open panel, a building's state when pressed, and a press that changed neither the tool nor the panel.
 
 Tests set `PORT_USER` and `FPS=60`, as other scripted runs do. Each test then has its own `CaesarIV.ini`, so your map, saves and window size are never touched.
 
@@ -194,16 +194,14 @@ Export and import of a map as a file would be easy to add later. It isn't propos
 
 - **All the game's own keys stay**, so habits from Windows still work.
 - **Second keys that a MacBook has**, for the game's keys it lacks: slower `-`, faster `=`.
-- **A small set for the most used new actions**, on keys the game leaves free in the city: B C E F G H J K M N O Q R T V X Y Z, `-` `=` `;` `'` `/` `\`. The digits are taken by the soldiers' groups (step 0).
+- **A small set for the most used new actions**, on keys the game leaves free in the city: B C E F G H J K M N O Q R T V X Y Z, `-` `=` `;` `'` `/` `\`. The digits are taken by the soldiers' groups (step 0). Building has no default keys (decision 8).
 
 | Action | Proposed key |
 |---|---|
 | Slow, Normal, Fast | Unbound (decision 7): the digits are taken, `-` and `=` step through the speeds, and the Game menu has all three. Each can still be given a key |
 | Turn left, right (held) | Q, E |
 | Tilt up, down (held) | R, F |
-| Roads | X |
-| Clear land | C |
-| Undo | Z |
+| Roads, clear land, the build menus, the buildings; undo | Unbound (decision 8). Each can be given a key |
 | Overlay menu | O |
 
 Every other action starts unbound.
@@ -288,7 +286,7 @@ Every step ends with its check run and a commit. As before, each step starts onl
 
 *Check:* each speed key gives the same log line and the same picture of the speed buttons as a click on them. The game speed reads 25, 100 or 300 (the settings file's values), or 0 when paused. Checked at 1280 × 800 and at a second size. Holding Q for a second turns by the set rate. Tilting stops at the game's limits. Both work while the game is paused.
 
-**Step 3. Building (2 to 3 days).** The 16 build buttons and each building.
+**Step 3. Building (2 to 3 days). Done 15 December 2026; see "Step 3 results".** The 16 build buttons and each building.
 
 *Check:* a coverage run in a test city presses every build key in turn, with Esc between them. The log shows the build tool and building type each time, and names any key that did nothing. Locked buildings log "locked" and change nothing. A picture shows the building's outline under the pointer. Placing with a click after the key works and costs the same as through the menu.
 
@@ -370,8 +368,8 @@ Read from the translated code (C) and seen in test runs (R). The addresses are t
 - **form+0x100 is the control holding the mouse** since a left press on it, not an open dialog (C, R). `port/trackpad.c` calls it `FORM_DIALOG`, which is wrong; a follow-up, not changed here.
 - **Typing**: the form's focused control (+0xFC) is a text field, `UIEditBox` (likely).
 - **Speed**: the city's form+0x214 holds 0 Slow, 1 Normal, 2 Fast. Paused is the byte at `[[[0xD1B344]+0x34]+0x15C]+0x11C` (C; seen in step 1's runs, R).
-- **Build tool**: the manager+0x100 holds the current tool. For a building, the building's type is at tool+0x4C, the same value as its button's +0x1E8 (likely). Roads and other dragged tools keep it elsewhere; step 3 finds where.
-- **Open panel**: `0xD1B248` holds the open build panel, the overlay sub-panel and the overlay menu (likely).
+- **Build tool**: the manager+0x100 holds the current tool. For a building, the building's type is at tool+0x4C, the same value as its button's +0x1E8 (likely). Roads and other dragged tools keep it elsewhere; step 3 finds where. *Step 3: the tool and the type are as said here (R). Roads and the other dragged tools are told apart by the tool's class, not a type.*
+- **Open panel**: `0xD1B248` holds the open build panel, the overlay sub-panel and the overlay menu (likely). *Step 3: its first word is the open build panel, 0 when none is (R).*
 - **Overlay**: the object at `[[0xD23B84]]` holds the current overlay's name hash, the previous one, and whether it is shown (likely).
 
 ### 5. The settings store (C, R)
@@ -583,6 +581,71 @@ INPUT="200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click
 - **Slow, Normal and Fast** stay unbound by default, as you decided after this step (decision 7).
 - **No turn arrows:** no control in the city's list is named as one, so the turn arrows' own step through route P (section 2) is left out until one is found.
 
+## Step 3 results (15 December 2026)
+
+Keys can now choose every build tool and building, as a click on its button does. None has a key by default (decision 8). Sources as above: (C) the translated code, (R) the runs.
+
+### What it does
+
+- **The 16 build buttons and 103 buildings are route P actions**, named by form and number like the speed buttons: `11/316` Roads, `11/89` Clear Land, `11/828` the well. The 16 are Roads, Clear Land, the three kinds of houses, and the 11 buttons that open a panel of buildings. The buildings are the building buttons of `dbuicontrols.dat` (type 1012) in those panels, less the game's unused ones.
+- **A building in a closed panel.** The panel of a building is its group in `dbuicontrols.dat`. The button that opens it is read from `dbuicontrolevents.dat`, where each menu button's click event is "Toggle Group (Param)" with that group's number (C):
+
+  | Panel (group) | Opened by |
+  |---|---|
+  | Markets and storage (11), goods (13), farms and raw materials (15), entertainment (17), health (18) | `11/91`, `11/93`, `11/95`, `11/97`, `11/98` |
+  | Government (43), water (44), beautification (45), education (46), military (47), religion (48) | `11/800`, `11/799`, `11/802`, `11/803`, `11/801`, `11/804` |
+
+  When a building's panel is closed, the port presses that button first, then the building's at the next input step, one frame later. The log says so: "11/828's panel 44 is closed: pressing 11/799 … to open it". Nothing in our code lists the game's buildings or panels: both come from the game's files at start.
+- **The build tool** is the manager's +0x100, as step 0 found. Its class tells what was chosen (R):
+  - `TUpdateStateBuild` for most buildings and the three kinds of houses, with the building's type at +0x4C;
+  - `TUpdateStateBuildRoad` for roads and `COPUIClearLand` for clearing land;
+  - `TUpdateStateBuildBridge`, `TUpdateStateBuildWall`, `TBuildAquaductState`, `TUIUpdateStateBuildReservoir` (the reservoir and the pump house) and `TUpdateStateBuildBuildingsByDrag` (the hedgerows) for their own kinds;
+  - `TUpdateStateMain` when nothing is chosen.
+- **Locked buildings** (C, R). A building's button (`COPUIFMGBuildingButton`) has its own state at +0x1F8. Its slot 57 (`0x72E000`) chooses the building only when the state is 1 and the button is on. With 0 it does nothing; with another value it passes the state to the game's own answer for a locked building. The press does what a click does in each case, and the trace logs the state: "can be built", "locked in this scenario: a click does nothing either", or "locked (state 4): the game answers as to a click".
+- **The trace** logs each change of the build tool, its class and building type, and of the open panel. About 20 frames after each press, it logs the press if it changed neither: "… changed neither the build tool nor the open panel".
+
+### The checks (R)
+
+In the saved city Caralis at 1280 × 800, as before. The test folders are `work/port/user-hk3-*`, copies of step 2's (ignored).
+
+**The coverage run**: `do` for each of the 119 actions in turn, 40 frames apart: the 103 buildings, then Roads, Clear Land and the three houses, then each panel's button twice. Between two of them a right-click cancels the tool or closes the panel. Esc, as the plan had it, isn't used: with a building chosen it drops the tool and opens the options menu (form 28), and it does the same after a well chosen by mouse.
+
+| What | Result |
+|---|---|
+| Buildings that can be built | 83, each logging "can be built". Each chose a build tool: 78 different building types, plus the bridges, walls, aqueduct and the like by their tools' classes |
+| Locked buildings | 21. 20 log state 0 (in this scenario: the coliseum, the circus, the five temples, gold, iron, marble and others), one state 4 (Statue6). Each logs "changed neither the build tool nor the open panel", and no other press does |
+| Buildings not pressed | 2, which log "isn't shown": the game hides their buttons in this scenario (a nameless government one, `11/838`, and the religion panel's Priest, `11/856`) |
+| Panels opened first | 28 times the panel was closed and its button was pressed first; each building was then pressed a frame later |
+| Roads, Clear Land, the houses | Each chose its tool (above) |
+| The 11 panel buttons | Each opened its panel, and the second press closed it |
+
+**Placing a well, by key and through the menu.** Two runs from the same save, the game paused by P, the pointer at (395, 425) on free grass:
+
+- **By key:** `Mac Key 11/828` = `V` in the test's `CaesarIV.ini`. V opened the water panel and chose the well a frame later.
+- **Through the menu:** a click on the water button, then on Well.
+
+Both routes chose the same tool and building type (`TUpdateStateBuild`, `9B4998D0`). In both pictures the well's outline, green with "Well 5 Dn", stands under the pointer, not at the button. The two pictures of that 300 × 200 area differ in 984 of 60,000 pixels, fewer than two runs of the same input do (step 0). A click (`down` then `up`) placed the well in both runs, and the treasury went from 11282 to 11277 Dn in both: the 5 Dn the outline showed.
+
+At first the pointer stood at (400, 480), where part of the outline is red: the click placed nothing, in both routes.
+
+| Run | What happened |
+|---|---|
+| `HEAPCHECK=1`, the coverage run | The same 83, 21 and 2 as above. No use after free or double free, to the end of the run |
+| The THREADS=1 build, which `play.sh` runs | V opens the water panel and chooses the well; X, given to `11/316`, chooses roads |
+| Esc | After a well chosen by mouse and after one chosen by `do`, the same three lines: the options in front, the game paused, the tool dropped |
+
+The command for the coverage run, with the `do` list written out by a script from `dbuicontrols.dat`:
+
+```
+SIZE=1280x800 BEHIND=1 NO_DIALOGS=1 FPS=60 T=150 TRACE=hotkeys PORT_USER=work/port/user-hk3-b \
+INPUT="200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click 324 645; 2280 move 500 400; 2300 do 11/<first>; 2330 rclick 500 400; 2340 do 11/<next>; …" port/run.sh
+```
+
+### What step 3 changes for the next steps
+
+- **Step 5's Keys pane** can show the buildings under their panels from the actions' groups, and mark the locked ones from their button's state.
+- **The two-step press** (the panel's button, then the control) will also serve the overlay menu's entries in step 4, if they turn out to have a panel of their own.
+
 ## Decisions
 
 Taken by you on 14 December 2026:
@@ -597,6 +660,10 @@ Taken by you on 14 December 2026:
 Taken by you on 15 December 2026, after step 2:
 
 7. **Slow, Normal and Fast start unbound.** `-` and `=` step through the speeds, and the Game menu will have all three. Each can still be given a key in the Keys pane or `CaesarIV.ini`.
+
+Taken by you on 15 December 2026, during step 3:
+
+8. **Building has no default keys.** Roads, clear land, the build menus and the buildings start unbound; section 4 had proposed X for roads and C for clear land. Undo, proposed with them on Z, is left unbound too until you say otherwise.
 
 Still to settle: the Game menu's Command shortcuts as proposed in section 4.
 
