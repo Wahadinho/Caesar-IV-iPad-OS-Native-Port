@@ -1,42 +1,55 @@
-// Hotkeys, step 0 of docs/hotkeys-plan.md: TRACE=hotkeys only watches. It names each of the game's own key bindings
-// that fires and each control pressed with the mouse, and reads the "Mac Key" lines of CaesarIV.ini through the game's
-// settings store. It changes nothing: without the trace no hook is installed.
+// Hotkeys (docs/hotkeys-plan.md). The map: CaesarIV.ini, through the game's own settings store, holds a "Mac Key <action>"
+// line for each action whose keys differ from the defaults ("Mac Key PauseGame" = "K, Pause"; empty for none). "Mac Keys" 0
+// leaves the game's key table as shipped; HOTKEYS=0 or 1 overrules it. Step 1: the actions, the map, and the game's own
+// table rewritten from it. The defaults are the game's keys, less Delete and Shift-Delete, which remove soldiers without
+// asking. TRACE=hotkeys also names each of the game's bindings that fires and each control pressed with the mouse.
 #include <pthread.h>
 #include "port.h"
-extern uint32_t port_frames;
+extern uint32_t port_frames; extern char port_root[];
 
 enum {                                         // the game's own
     HOTKEY_CHECK_SLOT = 0x99DE64, HOTKEY_CHECK = 0x5AAF40,    // UIHotKey: slot 2 of its table, "the key is down as bound" (ecx = the hotkey)
     HK_KEY = 0x08, HK_MODS = 0x0C,                            // in a UIHotKey: the key, up to three modifier keys,
     HK_FIRE = 0x18, HK_PRESS = 0x1C, HK_RELEASE = 0x20, HK_HOLD = 0x24, HK_ARG = 0x28,   // what it does and when,
     HK_MASK = 0x2C, HK_ON = 0x34,                             // the modifiers as a mask (1 Shift, 2 Control, 4 Alt), on or off
+    SET_KEY = 0x5AB200, SET_MOD = 0x5AAEE0,                   // a UIHotKey's key (DirectInput code); its modifier (code, slot 0 to 2). Both count its keys again
+    FACTORY = 0x846AA0,                                       // an action's name -> its four objects (press, hold, release, fire), as the table's loader makes them
+    ADD_HOTKEY = 0x5827F0,                                    // UIForm: key, three modifiers (0x7FFF none), the four objects, layer, held -> a new binding, sorted in
+    SORT = 0x580840, SORT_ORDER = 0x99DE6C,                   // (begin, end, order): sorts bindings as AddHotKey leaves them
+    FORM_LAYERS = 0x1C, FORM_ALL = 0x2C,                      // in a UIForm: its key layers (16 bytes each, bindings from +4 to +8), and all its bindings (begin, end)
+    FORM_OF = 0x5863C0,                                       // EEUIManager: a form by its number, or 0
     KEYBOARD = 0xB96F10, KB_KEYS = 0x10, KB_COUNT = 0x20,     // ISKeyboard: a key object for each DirectInput code
     LAYOUT = 0xD1D330,                                        // "Starting Keyboard Layout": which of the city's key layers are on
-    STORE = 0x4988C0, GET_TEXT = 0x562EE0,                    // the settings store: (name, &text) -> found
-    MAKE_TEXT = 0x401520, TEXTS = 0x557000,                   // a text object from a wide string and the game's text manager
+    STORE = 0x4988C0, GET_TEXT = 0x562EE0, SET_TEXT = 0x5631F0, SAVE = 0x562B60,     // the settings store: (&name, &text); Save writes CaesarIV.ini
+    MAKE_TEXT = 0x401520, MAKE_NARROW = 0x4014A0, TEXTS = 0x557000,   // a text object from a wide or a narrow string and the game's text manager
     MANAGER = 0xD1B334, MGR_FORMS = 0x40, MGR_CITY = 0xC8,    // EEUIManager: its open forms, the front one last; the city's form
     FORM_NUMBER = 0x16C, FORM_HELD = 0x100,                   // a form's number; the control holding the mouse since a left press on it
     CTRL_ID = 0x4C, CTRL_KEY = 0x58,                          // a control's number in its form, and its key in dbuicontrols.dat
+    CITY_SPEED = 0x214, PAUSE_CHAIN = 0xD1B344,               // the city form's speed; paused is the byte at [[[PAUSE_CHAIN]+0x34]+0x15C]+0x11C
+    CITY = 11, EDITOR = 40,                                   // form numbers
 };
 
-static const char *const DIK_NAME[256] = {
+static const char *const DIK_NAME[256] = {     // as CaesarIV.ini names them: by their place on a US keyboard
     [0x01] = "Escape", [0x02] = "1", [0x03] = "2", [0x04] = "3", [0x05] = "4", [0x06] = "5", [0x07] = "6", [0x08] = "7", [0x09] = "8",
     [0x0A] = "9", [0x0B] = "0", [0x0C] = "-", [0x0D] = "=", [0x0E] = "Backspace", [0x0F] = "Tab", [0x10] = "Q", [0x11] = "W",
     [0x12] = "E", [0x13] = "R", [0x14] = "T", [0x15] = "Y", [0x16] = "U", [0x17] = "I", [0x18] = "O", [0x19] = "P", [0x1A] = "[",
     [0x1B] = "]", [0x1C] = "Return", [0x1D] = "Left Control", [0x1E] = "A", [0x1F] = "S", [0x20] = "D", [0x21] = "F", [0x22] = "G",
     [0x23] = "H", [0x24] = "J", [0x25] = "K", [0x26] = "L", [0x27] = ";", [0x28] = "'", [0x29] = "`", [0x2A] = "Left Shift",
     [0x2B] = "\\", [0x2C] = "Z", [0x2D] = "X", [0x2E] = "C", [0x2F] = "V", [0x30] = "B", [0x31] = "N", [0x32] = "M", [0x33] = ",",
-    [0x34] = ".", [0x35] = "/", [0x36] = "Right Shift", [0x37] = "Keypad *", [0x38] = "Left Alt", [0x39] = "Space", [0x3A] = "Caps Lock",
+    [0x34] = ".", [0x35] = "/", [0x36] = "Right Shift", [0x37] = "Keypad *", [0x38] = "Left Option", [0x39] = "Space", [0x3A] = "Caps Lock",
     [0x3B] = "F1", [0x3C] = "F2", [0x3D] = "F3", [0x3E] = "F4", [0x3F] = "F5", [0x40] = "F6", [0x41] = "F7", [0x42] = "F8",
     [0x43] = "F9", [0x44] = "F10", [0x45] = "Num Lock", [0x46] = "Scroll Lock", [0x47] = "Keypad 7", [0x48] = "Keypad 8",
     [0x49] = "Keypad 9", [0x4A] = "Keypad -", [0x4B] = "Keypad 4", [0x4C] = "Keypad 5", [0x4D] = "Keypad 6", [0x4E] = "Keypad +",
     [0x4F] = "Keypad 1", [0x50] = "Keypad 2", [0x51] = "Keypad 3", [0x52] = "Keypad 0", [0x53] = "Keypad .", [0x57] = "F11",
     [0x58] = "F12", [0x9C] = "Keypad Enter", [0x9D] = "Right Control", [0xB5] = "Keypad /", [0xB7] = "Print Screen",
-    [0xB8] = "Right Alt", [0xC5] = "Pause", [0xC7] = "Home", [0xC8] = "Up", [0xC9] = "Page Up", [0xCB] = "Left", [0xCD] = "Right",
+    [0xB8] = "Right Option", [0xC5] = "Pause", [0xC7] = "Home", [0xC8] = "Up", [0xC9] = "Page Up", [0xCB] = "Left", [0xCD] = "Right",
     [0xCF] = "End", [0xD0] = "Down", [0xD1] = "Page Down", [0xD2] = "Insert", [0xD3] = "Delete",
-    [0xE0] = "Control", [0xE1] = "Shift", [0xE2] = "Alt",       // the game's own codes for either of a pair
+    [0xE0] = "Control", [0xE1] = "Shift", [0xE2] = "Option",    // the game's own codes for either of a pair
 };
 
+static uint32_t key_object(unsigned dik) {     // the keyboard's object for a DirectInput code
+    uint32_t kb = MEM32(KEYBOARD); return kb && dik < MEM32(kb + KB_COUNT) ? MEM32(MEM32(kb + KB_KEYS) + 4 * dik) : 0;
+}
 static int dik_of(uint32_t key) {              // the DirectInput code the keyboard keeps this key object at, or -1
     uint32_t kb = MEM32(KEYBOARD); if (!kb || !key) return -1;
     uint32_t keys = MEM32(kb + KB_KEYS), n = MEM32(kb + KB_COUNT);
@@ -57,32 +70,312 @@ static const char *class_of(uint32_t obj, char *buf, size_t n) {     // the C++ 
     return buf;
 }
 
-// ---- the names of the game's controls, from Data/db/dbuicontrols.dat: a count, then for each a record of 0x210 bytes
-// (its name first) and seven strings, wide (hash, 0x80000001, length, UTF-16) or narrow (0xA0000001, length, bytes)
-static struct control { uint32_t key; char name[100]; } *controls; static size_t n_controls;
-static void read_controls(const char *path) {
-    FILE *f = fopen(path, "rb"); if (!f) { port_log("hotkeys: no %s", path); return; }
-    fseek(f, 0, SEEK_END); long size = ftell(f); rewind(f); uint8_t *d = malloc((size_t)size);
-    if (fread(d, 1, (size_t)size, f) != (size_t)size) size = 0; fclose(f);
-    #define U32(at) ((uint32_t)d[at] | (uint32_t)d[(at) + 1] << 8 | (uint32_t)d[(at) + 2] << 16 | (uint32_t)d[(at) + 3] << 24)
-    size_t p = 4, n = size >= 4 ? U32(0) : 0; controls = calloc(n ? n : 1, sizeof *controls);
-    for (n_controls = 0; n_controls < n && p + 0x210 <= (size_t)size; n_controls++) {
-        struct control *c = &controls[n_controls]; c->key = U32(p + 0x14C);
+// ---- keys as CaesarIV.ini writes them: "Control-S, F10"
+enum { MAX_KEYS = 4 };
+typedef struct { uint8_t key, mod[3]; } chord;  // DirectInput codes; a modifier of 0 is none
+static int same(const chord *a, int na, const chord *b, int nb) { return na == nb && !memcmp(a, b, sizeof *a * (size_t)na); }
+static void tidy(chord *c) {                    // modifiers once each, Control, Shift, Option, the empty slots last
+    uint8_t m[3] = { 0 }; int n = 0;
+    for (uint8_t code = 0xE0; code <= 0xE2; code++) for (int i = 0; i < 3; i++) if (c->mod[i] == code) { m[n++] = code; break; }
+    for (int i = 0; i < 3; i++) if (c->mod[i] && (c->mod[i] < 0xE0 || c->mod[i] > 0xE2) && n < 3) m[n++] = c->mod[i];
+    memcpy(c->mod, m, 3);
+}
+static const char *keys_text(const chord *k, int n, char *buf, size_t size) {
+    buf[0] = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) strlcat(buf, ", ", size);
+        for (int j = 0; j < 3; j++) if (k[i].mod[j]) strlcat(buf, DIK_NAME[k[i].mod[j]] ? DIK_NAME[k[i].mod[j]] : "?", size), strlcat(buf, "-", size);
+        strlcat(buf, DIK_NAME[k[i].key] ? DIK_NAME[k[i].key] : "?", size);
+    }
+    return buf;
+}
+static int parse_keys(const char *s, chord *out) {      // the number of keys, or -1 if not understood
+    static const struct { const char *p; uint8_t code; } MOD[] = { { "Control-", 0xE0 }, { "Shift-", 0xE1 }, { "Option-", 0xE2 } };
+    int n = 0; while (*s == ' ') s++;
+    while (*s) {
+        if (n == MAX_KEYS) return -1;
+        chord c = { 0 }; int m = 0;
+        for (int again = 1; again; ) {
+            again = 0;
+            for (size_t i = 0; i < 3; i++) { size_t l = strlen(MOD[i].p); if (!strncasecmp(s, MOD[i].p, l) && s[l] && s[l] != ' ') { if (m == 3) return -1; c.mod[m++] = MOD[i].code; s += l; again = 1; break; } }
+        }
+        size_t best = 0;                        // the longest name that ends where a key ends: "Left Control" before "Left", "Pause" not "P"
+        for (int d = 1; d < 256; d++) {
+            size_t l = DIK_NAME[d] ? strlen(DIK_NAME[d]) : 0;
+            if (l > best && !strncasecmp(s, DIK_NAME[d], l) && (!s[l] || s[l] == ',' || s[l] == ' ')) best = l, c.key = (uint8_t)d;
+        }
+        if (!best) return -1;
+        s += best; tidy(&c); out[n++] = c;
+        while (*s == ' ') s++;
+        if (*s == ',') { s++; while (*s == ' ') s++; if (!*s) return -1; } else if (*s) return -1;
+    }
+    return n;
+}
+
+// ---- the game's own: thiscalls, cdecl calls and text objects
+static uint32_t call_cdecl(uint32_t fn, int n, const uint32_t *a) {     // the caller pops its arguments
+    uint32_t esp0 = g_esp;
+    for (int i = n - 1; i >= 0; i--) PUSH32(g_esp, a[i]);
+    PUSH32(g_esp, RECOMP_RETADDR); recomp_resolve(fn)(); g_esp += 4 * (uint32_t)n;
+    if (g_esp != esp0) hle_fatal("hotkeys: %08X left the stack at %08X, not %08X", fn, g_esp, esp0);
+    return g_eax;
+}
+static void let_go(uint32_t text) {           // one reference fewer to a text object's characters
+    uint32_t head = text - 16; MEM32(text - 4) -= 1;
+    if ((int32_t)MEM32(text - 4) <= 0) { uint32_t mgr = MEM32(head); port_call_this(MEM32(MEM32(mgr) + 4), mgr, 1, &head); }
+}
+static void make_text(uint32_t at, const char *utf8, int narrow) {   // a text object at `at`
+    uint32_t mgr = port_call_this(TEXTS, 0, 0, NULL), len = (uint32_t)strlen(utf8), s = hle_va(hle_alloc(2 * len + 2));
+    if (narrow) memcpy(hle_ptr(s), utf8, len + 1); else port_put_wide(s, len + 1, utf8);
+    port_call_this(narrow ? MAKE_NARROW : MAKE_TEXT, at, 2, (uint32_t[]){ s, mgr });
+    hle_free(hle_ptr(s));
+}
+int port_store_text(const char *name, char *out, size_t n) {     // 1 and the value if CaesarIV.ini has the line; on the game's thread
+    uint32_t box = hle_va(hle_alloc(8)), mgr = port_call_this(TEXTS, 0, 0, NULL);
+    make_text(box, name, 0); MEM32(box + 4) = port_call_this(MEM32(MEM32(mgr) + 12), mgr, 0, NULL) + 16;    // an empty text for the value
+    int found = (port_call_this(GET_TEXT, port_call_this(STORE, 0, 0, NULL), 2, (uint32_t[]){ box, box + 4 }) & 0xFF) != 0;
+    if (found) port_utf8(MEM32(box + 4), out, n); else if (n) *out = 0;
+    let_go(MEM32(box + 4)); let_go(MEM32(box)); hle_free(hle_ptr(box));
+    return found;
+}
+static void store_set_text(const char *name, const char *value) {    // into the store, then CaesarIV.ini
+    uint32_t box = hle_va(hle_alloc(8)), store = port_call_this(STORE, 0, 0, NULL);
+    make_text(box, name, 0); make_text(box + 4, value, 0);
+    port_call_this(SET_TEXT, store, 2, (uint32_t[]){ box, box + 4 });
+    let_go(MEM32(box + 4)); let_go(MEM32(box)); hle_free(hle_ptr(box));
+    port_call_this(SAVE, store, 0, NULL);
+}
+
+// ---- the game's files: its key table (Data/db/dbuihotkey.dat) and its controls (dbuicontrols.dat)
+static uint8_t *read_file(const char *name, size_t *size) {
+    char path[1200]; snprintf(path, sizeof path, "%s/original/game/Data/db/%s", port_root, name);
+    FILE *f = fopen(path, "rb"); if (!f) { port_log("hotkeys: no %s", path); return NULL; }
+    fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f); uint8_t *d = malloc(n > 0 ? (size_t)n : 1);
+    *size = n > 0 && fread(d, 1, (size_t)n, f) == (size_t)n ? (size_t)n : 0; fclose(f);
+    return d;
+}
+#define U32(d, at) ((uint32_t)(d)[at] | (uint32_t)(d)[(at) + 1] << 8 | (uint32_t)(d)[(at) + 2] << 16 | (uint32_t)(d)[(at) + 3] << 24)
+
+// The table: 0, a count, then for each binding its form's number, its key, three modifiers (0x7FFF none), its action's name
+// (0xA0000001, length, bytes) and a byte, 1 if it acts while held. The loader (0x847DE0) adds each to layer 0 of its form.
+static struct record { uint32_t form; chord c; uint8_t held; char name[48]; int action; } *records; static size_t n_records;
+static void read_table(void) {
+    size_t size = 0, p = 8; uint8_t *d = read_file("dbuihotkey.dat", &size); if (!d) return;
+    size_t n = size >= 8 ? U32(d, 4) : 0; records = calloc(n ? n : 1, sizeof *records);
+    for (n_records = 0; n_records < n; n_records++) {
+        if (p + 28 > size || U32(d, p + 20) != 0xA0000001u || p + 29 + U32(d, p + 24) > size) { port_log("hotkeys: dbuihotkey.dat not as expected at %zx", p); n_records = 0; break; }
+        struct record *r = &records[n_records]; uint32_t len = U32(d, p + 24);
+        r->form = U32(d, p); r->c.key = (uint8_t)U32(d, p + 4);
+        for (int i = 0; i < 3; i++) { uint32_t m = U32(d, p + 8 + 4 * i); r->c.mod[i] = m < 256 ? (uint8_t)m : 0; }
+        snprintf(r->name, sizeof r->name, "%.*s", (int)len, (const char *)d + p + 28); r->held = d[p + 28 + len]; r->action = -1;
+        p += 29 + len;
+    }
+    free(d);
+}
+// The controls: a count, then for each a record of 0x210 bytes (its name first) and seven strings, wide (hash, 0x80000001,
+// length, UTF-16) or narrow (0xA0000001, length, bytes)
+static struct control { uint32_t key, form, type, id; char name[100]; } *controls; static size_t n_controls;
+static void read_controls(void) {
+    size_t size = 0, p = 4; uint8_t *d = read_file("dbuicontrols.dat", &size); if (!d) return;
+    size_t n = size >= 4 ? U32(d, 0) : 0; controls = calloc(n ? n : 1, sizeof *controls);
+    for (n_controls = 0; n_controls < n && p + 0x210 <= size; n_controls++) {
+        struct control *c = &controls[n_controls];
+        c->key = U32(d, p + 0x14C), c->form = U32(d, p + 0x150), c->type = U32(d, p + 0x15C), c->id = U32(d, p + 0x160);
         memcpy(c->name, d + p, sizeof c->name - 1); p += 0x210;
         for (const char *k = "WWNWWWN"; *k; k++) {
             int wide = *k == 'W'; size_t head = wide ? 12 : 8;
-            if (p + head > (size_t)size || U32(p + (wide ? 4 : 0)) != (wide ? 0x80000001u : 0xA0000001u)) { port_log("hotkeys: %s not as expected at %zx", path, p); n = 0; break; }
-            p += head + U32(p + head - 4) * (wide ? 2 : 1);
+            if (p + head > size || U32(d, p + (wide ? 4 : 0)) != (wide ? 0x80000001u : 0xA0000001u)) { port_log("hotkeys: dbuicontrols.dat not as expected at %zx", p); n = 0; break; }
+            p += head + U32(d, p + head - 4) * (wide ? 2 : 1);
         }
     }
-    #undef U32
     free(d);
 }
+#undef U32
 static const char *control_name(uint32_t key) {
     for (size_t i = 0; i < n_controls; i++) if (controls[i].key == key) return controls[i].name;
     return "?";
 }
 
+// ---- the actions. Route T: the game's table, one action for each name, on every screen where it has the city's keys
+// (TakeSnapshot is F9 and Print Screen on all of them); a screen with other keys for it gets an action of its own,
+// named after the screen ("Editor QuickSave" is F4). Route P: each of the game's buttons, radio buttons and check boxes,
+// named by form and number ("11/402", Slow); pressing them comes in step 2.
+enum { MAX_FORMS = 48 };
+static struct action {
+    char name[64], game[100]; char route;      // its name after "Mac Key "; the game's name for it, or the control's
+    uint32_t forms[MAX_FORMS]; int n_forms; uint8_t held;      // T: the screens it has keys on, by number
+    uint32_t form, control;                    // P
+    chord def[MAX_KEYS], now[MAX_KEYS], want[MAX_KEYS]; int n_def, n_now, n_want;      // its keys by default, in the game's table now, in the map
+} *actions; static size_t n_actions, cap_actions;
+static struct slot { int action; uint32_t form, hk; } *slots; static size_t n_slots, cap_slots;   // the live bindings of each action on each screen, in order
+static struct screen { uint32_t number; uint8_t on; } screens[64]; static int n_screens;          // whether a form's layer 0 was on when the map was first applied
+static int on = -1;                            // the map is used; -1 until the game's table is found
+
+static struct action *new_action(const char *name, const char *game, char route) {
+    if (n_actions == cap_actions) actions = realloc(actions, (cap_actions = cap_actions ? 2 * cap_actions : 256) * sizeof *actions);
+    struct action *a = memset(&actions[n_actions++], 0, sizeof *actions);
+    snprintf(a->name, sizeof a->name, "%s", name); snprintf(a->game, sizeof a->game, "%s", game); a->route = route; return a;
+}
+static int chords_of(const char *name, uint32_t form, chord *out) {    // the table's keys for this name on this screen
+    int n = 0; for (size_t i = 0; i < n_records; i++) if (records[i].form == form && !strcmp(records[i].name, name) && n < MAX_KEYS) out[n++] = records[i].c;
+    return n;
+}
+static void make_actions(void) {
+    for (size_t i = 0; i < n_records; i++) {
+        if (records[i].action >= 0) continue;
+        const char *name = records[i].name; chord main[MAX_KEYS]; int n = chords_of(name, CITY, main);
+        if (!n) n = chords_of(name, records[i].form, main);
+        int first = (int)n_actions; struct action *a = new_action(name, name, 'T'); a->held = records[i].held;
+        memcpy(a->def, main, sizeof main); a->n_def = n; memcpy(a->now, main, sizeof main); a->n_now = n;
+        if (!strcmp(name, "KillAllUnits") || !strcmp(name, "KillAllSelectedUnits")) a->n_def = 0;      // they remove soldiers without asking
+        for (size_t j = i; j < n_records; j++) {
+            if (records[j].action >= 0 || strcmp(records[j].name, name)) continue;
+            uint32_t f = records[j].form; chord k[MAX_KEYS]; int nk = chords_of(name, f, k); int to = first;
+            if (!same(k, nk, main, n)) {       // other keys here: an action of its own
+                char screen[80]; if (f == EDITOR) snprintf(screen, sizeof screen, "Editor %s", name); else snprintf(screen, sizeof screen, "Screen %u %s", f, name);
+                struct action *b = new_action(screen, name, 'T'); b->held = records[j].held;
+                memcpy(b->def, k, sizeof k); memcpy(b->now, k, sizeof k); b->n_def = b->n_now = nk; to = (int)n_actions - 1;
+            }
+            struct action *t = &actions[to]; if (t->n_forms < MAX_FORMS) t->forms[t->n_forms++] = f;
+            for (size_t r = j; r < n_records; r++) if (records[r].form == f && !strcmp(records[r].name, name)) records[r].action = to;
+        }
+    }
+    static const char *const KEYLESS[] = { "AdminReport", "PeopleReport", "ResourcesReport", "FollowUnitNoWatchZoom" };   // known to the game, on no key
+    for (size_t i = 0; i < sizeof KEYLESS / sizeof *KEYLESS; i++) { struct action *a = new_action(KEYLESS[i], KEYLESS[i], 'T'); a->forms[a->n_forms++] = CITY; }
+    for (size_t i = 0; i < n_controls; i++) {
+        const struct control *c = &controls[i];
+        if ((c->type != 1 && c->type != 2 && c->type != 11 && c->type != 1012) || !strncmp(c->name, "zzz", 3) || c->name[0] == 'x') continue;   // buttons, check boxes, radio buttons, buildings; not the game's unused ones
+        char name[32]; snprintf(name, sizeof name, "%u/%u", c->form, c->id);
+        struct action *a = new_action(name, c->name, 'P'); a->form = c->form, a->control = c->id;
+    }
+}
+
+// ---- the game's live bindings
+static uint32_t form_of(uint32_t number) { uint32_t mgr = MEM32(MANAGER); return mgr ? port_call_this(FORM_OF, mgr, 1, &number) : 0; }
+static uint32_t layer0(uint32_t form, uint32_t *end) { uint32_t layers = MEM32(form + FORM_LAYERS); if (!layers || layers == MEM32(form + FORM_LAYERS + 4)) { *end = 0; return 0; } *end = MEM32(layers + 8); return MEM32(layers + 4); }
+static int matches(uint32_t hk, const chord *c) {
+    if (MEM32(hk + HK_KEY) != key_object(c->key)) return 0;
+    for (int i = 0; i < 3; i++) if (MEM32(hk + HK_MODS + 4 * i) != (c->mod[i] ? key_object(c->mod[i]) : 0)) return 0;
+    return 1;
+}
+static int screen_on(uint32_t number) { for (int i = 0; i < n_screens; i++) if (screens[i].number == number) return screens[i].on; return 1; }
+static void add_slot(int action, uint32_t form, uint32_t hk) {
+    if (n_slots == cap_slots) slots = realloc(slots, (cap_slots = cap_slots ? 2 * cap_slots : 256) * sizeof *slots);
+    slots[n_slots++] = (struct slot){ action, form, hk };
+}
+static size_t find_bindings(void) {            // each record's live binding; 0 until the game has loaded its table
+    size_t found = 0;
+    for (size_t i = 0; i < n_records; i++) {
+        uint32_t form = form_of(records[i].form), end, b = form ? layer0(form, &end) : 0; if (!b) continue;
+        for (; b < end; b += 4) {
+            uint32_t hk = MEM32(b); int taken = 0;
+            if (!matches(hk, &records[i].c)) continue;
+            for (size_t s = 0; s < n_slots && !taken; s++) taken = slots[s].hk == hk;
+            if (taken) continue;
+            add_slot(records[i].action, records[i].form, hk); found++;
+            int known = 0; for (int s = 0; s < n_screens; s++) known |= screens[s].number == records[i].form;
+            if (!known && n_screens < 64) screens[n_screens++] = (struct screen){ records[i].form, MEM8(hk + HK_ON) };
+            break;
+        }
+    }
+    if (!found) n_slots = 0, n_screens = 0;
+    return found;
+}
+static void sort(uint32_t form) {              // as AddHotKey leaves a form: its layer 0, then all its bindings
+    uint32_t end, begin = layer0(form, &end);
+    if (begin) call_cdecl(SORT, 3, (uint32_t[]){ begin, end, SORT_ORDER });
+    call_cdecl(SORT, 3, (uint32_t[]){ MEM32(form + FORM_ALL), MEM32(form + FORM_ALL + 4), SORT_ORDER });
+}
+static void retarget(uint32_t hk, const chord *c) {    // through the game's own setters, which count the binding's keys again
+    MEM32(hk + HK_MODS) = MEM32(hk + HK_MODS + 4) = MEM32(hk + HK_MODS + 8) = 0; MEM32(hk + HK_MASK) = 0;
+    port_call_this(SET_KEY, hk, 1, (uint32_t[]){ c->key });
+    for (int i = 0; i < 3; i++) if (c->mod[i]) port_call_this(SET_MOD, hk, 2, (uint32_t[]){ c->mod[i], (uint32_t)i });
+}
+static uint32_t add(const struct action *a, uint32_t form, uint32_t number, const chord *c) {   // a new binding, as the table's loader adds one
+    uint8_t held = a->held; for (size_t i = 0; i < n_records; i++) if (records[i].form == number && !strcmp(records[i].name, a->game)) { held = records[i].held; break; }
+    uint32_t box = hle_va(hle_alloc(20)); memset(hle_ptr(box), 0, 20); make_text(box, a->game, 1);
+    int made = (port_call_this(FACTORY, 0, 5, (uint32_t[]){ box, box + 4, box + 8, box + 12, box + 16 }) & 0xFF) != 0;
+    let_go(MEM32(box)); uint32_t hk = 0;
+    if (made) {
+        uint32_t end, begin = layer0(form, &end), n = begin ? (end - begin) / 4 : 0, *before = calloc(n + 1, 4);
+        for (uint32_t i = 0; i < n; i++) before[i] = MEM32(begin + 4 * i);
+        uint32_t m[3]; for (int i = 0; i < 3; i++) m[i] = c->mod[i] ? c->mod[i] : 0x7FFF;
+        port_call_this(ADD_HOTKEY, form, 10, (uint32_t[]){ c->key, m[0], m[1], m[2], MEM32(box + 4), MEM32(box + 8), MEM32(box + 12), MEM32(box + 16), 0, held });
+        for (begin = layer0(form, &end); begin && begin < end && !hk; begin += 4) {
+            uint32_t h = MEM32(begin), old = 0; for (uint32_t i = 0; i < n && !old; i++) old = before[i] == h;
+            if (!old) hk = h;
+        }
+        free(before);
+    }
+    hle_free(hle_ptr(box));
+    if (!hk) port_log("hotkeys: the game made no binding for %s on screen %u", a->game, number);
+    return hk;
+}
+static void apply(int ai) {                    // the action's live bindings to its keys in the map
+    struct action *a = &actions[ai]; if (a->route != 'T') return;
+    for (int f = 0; f < a->n_forms; f++) {
+        uint32_t number = a->forms[f], form = form_of(number); if (!form) continue;
+        size_t have[16]; int n = 0;
+        for (size_t s = 0; s < n_slots && n < 16; s++) if (slots[s].action == ai && slots[s].form == number) have[n++] = s;
+        for (int i = 0; i < a->n_want; i++) {
+            if (i < n) { retarget(slots[have[i]].hk, &a->want[i]); MEM8(slots[have[i]].hk + HK_ON) = (uint8_t)screen_on(number); }
+            else { uint32_t hk = add(a, form, number, &a->want[i]); if (hk) MEM8(hk + HK_ON) = (uint8_t)screen_on(number), add_slot(ai, number, hk); }
+        }
+        for (int i = a->n_want; i < n; i++) MEM8(slots[have[i]].hk + HK_ON) = 0;
+        sort(form);
+    }
+    memcpy(a->now, a->want, sizeof a->want); a->n_now = a->n_want;
+}
+static void check_conflicts(void) {           // two actions on one key on one screen: the game takes whichever it meets first
+    for (size_t i = 0; i < n_slots; i++) {
+        if (!MEM8(slots[i].hk + HK_ON)) continue;
+        for (size_t j = i + 1; j < n_slots; j++) {
+            if (slots[j].form != slots[i].form || !MEM8(slots[j].hk + HK_ON) || slots[j].action == slots[i].action) continue;
+            uint32_t a = slots[i].hk, b = slots[j].hk;
+            if (MEM32(a + HK_KEY) != MEM32(b + HK_KEY) || MEM32(a + HK_MASK) != MEM32(b + HK_MASK)) continue;
+            char k[32]; port_log("hotkeys: %s and %s both have %s on screen %u", actions[slots[i].action].name, actions[slots[j].action].name, key_name(MEM32(a + HK_KEY), k, sizeof k), slots[i].form);
+        }
+    }
+}
+
+// ---- the map
+static int map_on(void) {
+    const char *e = getenv("HOTKEYS"); if (e) return atoi(e) != 0;
+    char v[16]; return !port_store_text("Mac Keys", v, sizeof v) || atoi(v) != 0;
+}
+static void read_map(struct action *a) {       // its keys from CaesarIV.ini, or its defaults
+    char line[100], v[300]; snprintf(line, sizeof line, "Mac Key %s", a->name);
+    memcpy(a->want, a->def, sizeof a->def); a->n_want = a->n_def;
+    if (!port_store_text(line, v, sizeof v)) return;
+    chord k[MAX_KEYS]; int n = parse_keys(v, k);
+    if (n < 0) { port_log("hotkeys: CaesarIV.ini \"%s\" = \"%s\" not understood, its defaults kept", line, v); return; }
+    memcpy(a->want, k, sizeof k); a->n_want = n;
+    if (a->route == 'P') port_log("hotkeys: CaesarIV.ini \"%s\" = \"%s\" (%s): pressing controls by key comes in step 2", line, v, a->game);
+}
+static void use_map(void) {
+    int changed = 0; char was[100], now[100];
+    for (size_t i = 0; i < n_actions; i++) {
+        struct action *a = &actions[i]; read_map(a);
+        if (a->route != 'T' || same(a->want, a->n_want, a->now, a->n_now)) continue;
+        keys_text(a->now, a->n_now, was, sizeof was); apply((int)i); changed++;
+        port_log("hotkeys: %s: %s -> %s", a->name, was[0] ? was : "no key", keys_text(a->now, a->n_now, now, sizeof now)[0] ? now : "no key");
+    }
+    check_conflicts();
+    port_log("hotkeys: the map is on, %d of the game's actions changed", changed);
+}
+int port_hotkeys_bind(const char *name, const char *keys) {   // as the Keys pane will: into CaesarIV.ini, and into the game's table at once
+    if (!pthread_main_np() || on < 0) { port_log("hotkeys: bind %s: the game's table isn't ready", name); return 0; }
+    struct action *a = NULL; for (size_t i = 0; i < n_actions && !a; i++) if (!strcasecmp(actions[i].name, name)) a = &actions[i];
+    chord k[MAX_KEYS]; int n = parse_keys(keys, k); char text[100], line[100];
+    if (!a || n < 0) { port_log("hotkeys: bind %s = %s: %s", name, keys, a ? "keys not understood" : "no such action"); return 0; }
+    snprintf(line, sizeof line, "Mac Key %s", a->name); store_set_text(line, keys_text(k, n, text, sizeof text));
+    port_log("hotkeys: bind %s = %s, written to CaesarIV.ini", a->name, text[0] ? text : "no key");
+    if (!on) { port_log("hotkeys: the map is off (Mac Keys 0), so the game's table is left as it is"); return 1; }
+    memcpy(a->want, k, sizeof k); a->n_want = n; apply((int)(a - actions)); check_conflicts();
+    return 1;
+}
+
+// ---- TRACE=hotkeys: each binding that fires, each change of the form in front, each control pressed
 static void check(void) {                      // the game's own check, on the same stack frame; then say what fired
     uint32_t hk = g_ecx;
     recomp_lookup(HOTKEY_CHECK)();
@@ -98,36 +391,14 @@ static void check(void) {                      // the game's own check, on the s
              class_of(MEM32(hk + HK_PRESS), a[0], sizeof a[0]), class_of(MEM32(hk + HK_HOLD), a[1], sizeof a[1]),
              class_of(MEM32(hk + HK_RELEASE), a[2], sizeof a[2]), class_of(MEM32(hk + HK_FIRE), a[3], sizeof a[3]), MEM32(hk + HK_ARG));
 }
-
-// ---- the settings store, as text: the game keeps every line of CaesarIV.ini there, its own and any other, and writes them all back
-static void let_go(uint32_t text) {           // one reference fewer to a text object's characters
-    uint32_t head = text - 16; MEM32(text - 4) -= 1;
-    if ((int32_t)MEM32(text - 4) <= 0) { uint32_t mgr = MEM32(head); port_call_this(MEM32(MEM32(mgr) + 4), mgr, 1, &head); }
-}
-int port_store_text(const char *name, char *out, size_t n) {     // 1 and the value if CaesarIV.ini has the line; on the game's thread
-    uint32_t mgr = port_call_this(TEXTS, 0, 0, NULL);
-    uint32_t box = hle_va(hle_alloc(8)), wide = hle_va(hle_alloc(2 * (uint32_t)strlen(name) + 2));
-    port_put_wide(wide, (uint32_t)strlen(name) + 1, name);
-    port_call_this(MAKE_TEXT, box, 2, (uint32_t[]){ wide, mgr });
-    MEM32(box + 4) = port_call_this(MEM32(MEM32(mgr) + 12), mgr, 0, NULL) + 16;    // an empty text for the value
-    int found = (port_call_this(GET_TEXT, port_call_this(STORE, 0, 0, NULL), 2, (uint32_t[]){ box, box + 4 }) & 0xFF) != 0;
-    if (found) port_utf8(MEM32(box + 4), out, n); else if (n) *out = 0;
-    let_go(MEM32(box + 4)); let_go(MEM32(box));
-    hle_free(hle_ptr(wide)); hle_free(hle_ptr(box));
-    return found;
-}
-
-static void settings(void) {                   // what the settings hold, once the game has them
+static void trace_settings(void) {
     char v[200];
     port_log("hotkeys: \"Starting Keyboard Layout\" now %u (0: the city's layer 0 keys, 1: layer 1, 2: both)", MEM32(LAYOUT));
-    static const char *const LINES[] = { "Mac Keys", "Mac Key PauseGame", "Mac Key NoSuchAction" };
-    for (size_t i = 0; i < sizeof LINES / sizeof *LINES; i++)
-        if (port_store_text(LINES[i], v, sizeof v)) port_log("hotkeys: CaesarIV.ini \"%s\" = \"%s\"", LINES[i], v);
-        else port_log("hotkeys: CaesarIV.ini has no \"%s\"", LINES[i]);
+    if (port_store_text("Mac Keys", v, sizeof v)) port_log("hotkeys: CaesarIV.ini \"Mac Keys\" = \"%s\"", v); else port_log("hotkeys: CaesarIV.ini has no \"Mac Keys\"");
+    size_t t = 0, p = 0; for (size_t i = 0; i < n_actions; i++) actions[i].route == 'T' ? t++ : p++;
+    port_log("hotkeys: %zu bindings in the game's table, %zu found live; %zu of the game's actions, %zu controls to press", n_records, n_slots, t, p);
 }
-void port_hotkeys_frame(void) {                // from main.m's pump, each frame
-    if (!port_trace("hotkeys") || !pthread_main_np()) return;
-    static int read; if (!read && MEM32(0xD1CECC) && MEM32(0xD1CEF0)) read = 1, settings();
+static void trace_frame(void) {
     uint32_t mgr = MEM32(MANAGER); if (!mgr) return;
     uint32_t first = MEM32(mgr + MGR_FORMS), end = MEM32(mgr + MGR_FORMS + 4), front = end > first ? MEM32(end - 4) : 0;
     static uint32_t was_front, was_held; char a[96], b[96];
@@ -135,16 +406,30 @@ void port_hotkeys_frame(void) {                // from main.m's pump, each frame
         was_front = front;
         if (front) port_log("hotkeys: frame %u, front form %u (%s)%s", port_frames, MEM32(front + FORM_NUMBER), class_of(front, a, sizeof a), front == MEM32(mgr + MGR_CITY) ? ", the city" : "");
     }
+    uint32_t city = MEM32(mgr + MGR_CITY), root = MEM32(PAUSE_CHAIN), p1 = root ? MEM32(root + 0x34) : 0, p2 = p1 ? MEM32(p1 + 0x15C) : 0;
+    static int was_speed = -1, was_paused = -1; int speed = city ? (int)MEM32(city + CITY_SPEED) : -1, paused = p2 ? MEM8(p2 + 0x11C) : -1;
+    if (city && p2 && (speed != was_speed || paused != was_paused))
+        was_speed = speed, was_paused = paused, port_log("hotkeys: frame %u, game speed %d (0 Slow, 1 Normal, 2 Fast)%s", port_frames, speed, paused ? ", paused" : "");
     uint32_t held = front ? MEM32(front + FORM_HELD) : 0;
     if (held != was_held && (was_held = held))
         port_log("hotkeys: frame %u, pressed in form %u (%s): control %u, key %u \"%s\" (%s)", port_frames, MEM32(front + FORM_NUMBER), class_of(front, b, sizeof b),
                  MEM32(held + CTRL_ID), MEM32(held + CTRL_KEY), control_name(MEM32(held + CTRL_KEY)), class_of(held, a, sizeof a));
 }
 
+static int known;                              // the game's version is the one these addresses are from
+void port_hotkeys_frame(void) {                // from main.m's pump, each frame
+    if (!known || !pthread_main_np()) return;
+    if (on < 0 && MEM32(0xD1CECC) && MEM32(0xD1CEF0) && MEM32(MANAGER) && find_bindings()) {    // the settings store has its keys, and the game has loaded its table
+        on = map_on();
+        if (port_trace("hotkeys")) trace_settings();
+        if (on) use_map(); else port_log("hotkeys: the map is off (%s), the game's own keys as shipped", getenv("HOTKEYS") ? "HOTKEYS" : "Mac Keys 0");
+    }
+    if (port_trace("hotkeys")) trace_frame();
+}
+
 const win32hle_shim port_hotkeys[] = { { "Hotkeys::Check", check }, { 0, 0 } };
 void port_hotkeys_init(void) {                 // after the game is loaded
-    if (!port_trace("hotkeys")) return;
-    read_controls("original/game/Data/db/dbuicontrols.dat"); port_log("hotkeys: %zu control names", n_controls);
-    if (MEM32(HOTKEY_CHECK_SLOT) != HOTKEY_CHECK) { port_log("hotkeys: not the game's version we know"); return; }
-    MEM32(HOTKEY_CHECK_SLOT) = hle_resolve("Hotkeys::Check");
+    if (MEM32(HOTKEY_CHECK_SLOT) != HOTKEY_CHECK) { port_log("hotkeys: not the game's version we know, its own keys left as they are"); return; }
+    known = 1; read_table(); read_controls(); make_actions();
+    if (port_trace("hotkeys")) MEM32(HOTKEY_CHECK_SLOT) = hle_resolve("Hotkeys::Check");
 }

@@ -363,22 +363,34 @@ static void scrolled(int begins, int fingers, int option, double dx, double dy) 
     if (fingers && trackpad()) { port_slide(begins, option, dx, dy, stage.frame.size.height); return; }
     static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
 }
-// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk; frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window)", in game pixels (< in a text is backspace). They are posted as Mac events
+// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk [control] [shift] [option]; frame hold vk; frame release vk; frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window); frame bind PauseGame = K, Pause (as the Keys pane will)", in game pixels (< in a text is backspace). They are posted as Mac events
 // and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart. "trackpad" is the menu's command. "slide dx dy", "glide dx dy" (after a slide), "pinch ratio", "twist degrees" and "wheel notches" act where the
 // pointer is, over 20 frames; AppKit has no way to make such events, so these start one step later.
 extern uint32_t port_frames; enum { SCRIPTED = 4242 }; static NSEventModifierFlags held;
 static void post_mouse(NSEventType ty, int x, int y) { [NSApp postEvent:[NSEvent mouseEventWithType:ty location:[view convertPoint:NSMakePoint((x + 0.5) / ratio_x(), (y + 0.5) / ratio_y()) toView:nil] modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO]; }
+static void post_flags(NSEventModifierFlags f) { [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:f timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:58] atStart:NO]; }
 static void post_key(int vk, int down) { unsigned short c = 0; while (c < 127 && VK[c] != vk) c++; [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:c] atStart:NO]; }
 static void scripted(const char *s) {
     static size_t at; static int up, x, y, kind; int n; unsigned f; char w[16];       // kind: 0 key, 1 left, 2 right
+    static NSEventModifierFlags key_mods;     // held with the key, and let go with it
     enum { FRAMES = 20 }; static int left, glides; static double gx, gy, ratio, degrees; static uint32_t last;
     if (left) {
         if (port_frames == last) return; last = port_frames; double shown = stage.frame.size.width / view.bounds.size.width, kx = ratio_x() / shown * FRAMES, ky = ratio_y() / shown * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, held != 0, gx / kx, gy / ky);      // game pixels to points on the screen
         if (trackpad()) port_pinch(pow(ratio, 1.0 / FRAMES)), port_twist(degrees / FRAMES); left--; return;
     }
-    if (up && port_frames > (uint32_t)up) { if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else post_key(x, 0); up = 0; return; }
+    if (up && port_frames > (uint32_t)up) { if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else { post_key(x, 0); if (key_mods) post_flags(held), key_mods = 0; } up = 0; return; }
     if (up || !s[at] || sscanf(s + at, " %u %15[^ ;]%n", &f, w, &n) < 2 || port_frames < f) return;
-    if (!strcmp(w, "key")) { sscanf(s + at + n, "%d", &x); post_key(x, 1); kind = 0; up = (int)port_frames + 4; }
+    if (!strcmp(w, "key")) {
+        int used = 0; sscanf(s + at + n, "%d%n", &x, &used); key_mods = 0;
+        for (const char *p = s + at + n + used; *p && *p != ';'; p++) if (p[-1] == ' ') key_mods |= !strncmp(p, "control", 7) ? NSEventModifierFlagControl : !strncmp(p, "shift", 5) ? NSEventModifierFlagShift : !strncmp(p, "option", 6) ? NSEventModifierFlagOption : 0;
+        if (key_mods) post_flags(held | key_mods);
+        post_key(x, 1); kind = 0; up = (int)port_frames + 4;
+    }
+    else if (!strcmp(w, "hold") || !strcmp(w, "release")) post_key(atoi(s + at + n), w[0] == 'h');     // a key held down until its release
+    else if (!strcmp(w, "bind")) {            // "bind Editor QuickSave = F5": the action, then its keys
+        char b[300]; const char *e = strchr(s + at + n, ';'); snprintf(b, sizeof b, "%.*s", (int)(e ? e - (s + at + n) : (long)strlen(s + at + n)), s + at + n);
+        char *eq = strchr(b, '='), *name = b; if (eq) { *eq = 0; for (char *t = eq - 1; t >= b && *t == ' '; t--) *t = 0; while (*name == ' ') name++; port_hotkeys_bind(name, eq + 1); }
+    }
     else if (!strcmp(w, "type")) for (const char *c = s + at + n + 1; *c && *c != ';'; c++) { int v = *c == '<' ? 8 : toupper(*c); post_key(v, 1); post_key(v, 0); }
     else if (!strcmp(w, "fps")) setenv("FPS", s + at + n + 1, 1);
     else if (!strcmp(w, "slide") || !strcmp(w, "glide") || !strcmp(w, "pinch") || !strcmp(w, "twist")) { gx = gy = degrees = 0, ratio = 1, left = FRAMES, glides = w[0] == 'g'; if (w[0] == 's' || glides) sscanf(s + at + n, "%lf %lf", &gx, &gy); else sscanf(s + at + n, "%lf", w[0] == 'p' ? &ratio : &degrees); }
@@ -401,7 +413,7 @@ static void scripted(const char *s) {
         [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s/work/port/settings.png", port_root] atomically:YES];
     }
     else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
-    else if (!strcmp(w, "option")) { held = atoi(s + at + n) ? NSEventModifierFlagOption : 0; [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:held timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:58] atStart:NO]; }
+    else if (!strcmp(w, "option")) { held = atoi(s + at + n) ? NSEventModifierFlagOption : 0; post_flags(held); }
     else if (!strcmp(w, "up")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeLeftMouseDragged, x, y); kind = 1; up = (int)port_frames + 4; }
     else if (!strcmp(w, "rdown")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); post_mouse(NSEventTypeRightMouseDown, x, y); }
     else if (!strcmp(w, "rup")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeRightMouseDragged, x, y); kind = 2; up = (int)port_frames + 4; }

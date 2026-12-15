@@ -55,7 +55,8 @@ extern uint32_t port_granny_changes;          // animtables.c: grows when an ani
 void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
 uint32_t port_call_this(uint32_t fn, uint32_t self, int n, const uint32_t *a);   // screen.m: a __thiscall into the game; the callee pops
-// hotkeys.c: TRACE=hotkeys names the game's own key bindings as they fire (step 0 of docs/hotkeys-plan.md)
+// hotkeys.c: the key map in CaesarIV.ini, and the game's own key table rewritten from it (docs/hotkeys-plan.md)
 void port_hotkeys_init(void), port_hotkeys_frame(void); int port_store_text(const char *name, char *out, size_t n);
+int port_hotkeys_bind(const char *action, const char *keys);      // "PauseGame", "K, Pause": into CaesarIV.ini and the game's table
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock
 void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void), port_animtables_init(void), port_animtables_report(const char *when), port_count_frame(void);
