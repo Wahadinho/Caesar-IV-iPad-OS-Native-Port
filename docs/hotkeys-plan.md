@@ -198,7 +198,7 @@ Export and import of a map as a file would be easy to add later. It isn't propos
 
 | Action | Proposed key |
 |---|---|
-| Slow, Normal, Fast | Unbound (proposed): the digits are taken, `-` and `=` step through the speeds, and the Game menu has all three. To settle with you |
+| Slow, Normal, Fast | Unbound (decision 7): the digits are taken, `-` and `=` step through the speeds, and the Game menu has all three. Each can still be given a key |
 | Turn left, right (held) | Q, E |
 | Tilt up, down (held) | R, F |
 | Roads | X |
@@ -538,7 +538,7 @@ INPUT="(step 0's) ...; 3180 key 80; 3240 key 46; 3300 key 46 shift" port/run.sh
   - Each step moves the view by the time since the last step, at most 0.1 s. So time spent with another screen in front isn't caught up at once.
   - The game stops the tilt at its own steepest view (89 degrees below the horizon) and its flattest (35).
   - Q turns the view left: the city on the screen moves right.
-- **The speed buttons** are route P actions: `11/400` pause, `11/402` Slow, `11/401` Normal and `11/403` Fast. They have no key by default, as section 4 proposes, until you choose. A `Mac Key 11/402` entry, or `bind 11/402 = B`, gives Slow a key.
+- **The speed buttons** are route P actions: `11/400` pause, `11/402` Slow, `11/401` Normal and `11/403` Fast. They have no key by default (decision 7). A `Mac Key 11/402` entry, or `bind 11/402 = B`, gives Slow a key.
 - **`-` and `=`** are second keys of DecreaseSpeed and IncreaseSpeed, through the game's table. They step through Slow, Normal and Fast as the keypad's keys do.
 - **Clashes are logged.** A key of a route P or C action hides whatever else has it on that screen: "11/402 takes P on screen 11 from the game's PauseGame", or "TurnRight takes 1 on screen 11 from the game's EEUIEHKSelectGroup" (the soldiers' group). Two of the port's own actions on one key are logged too.
 - **Held keys are let go when the app goes to the background.** Their release then goes to the other app, so a turn would otherwise go on (`port_hotkeys_let_go`). Not tried by script: a test run behind other windows is never the active app.
@@ -580,7 +580,7 @@ INPUT="200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click
 
 - **Step 3** presses the build buttons the same way. A building inside a closed panel is on a hidden layer, so it isn't pressed. So the panel's button is pressed first, and the building's at the next input step, once the panel is shown.
 - **Other screens**, such as the options' Save and Load in step 4, need their own place to run a press. The city's input step runs only while the city is in front.
-- **Slow, Normal and Fast** still need keys from you (section 4).
+- **Slow, Normal and Fast** stay unbound by default, as you decided after this step (decision 7).
 - **No turn arrows:** no control in the city's list is named as one, so the turn arrows' own step through route P (section 2) is left out until one is found.
 
 ## Decisions
@@ -594,6 +594,10 @@ Taken by you on 14 December 2026:
 5. **A Game menu** with Command shortcuts is part of this plan (step 6).
 6. **The Settings window** gets toolbar panes: General, Keys and Trackpad.
 
-Still to settle: the keys for Slow, Normal and Fast, since step 0 found the digits taken (section 4 proposes none by default), and the Game menu's Command shortcuts as proposed in section 4.
+Taken by you on 15 December 2026, after step 2:
+
+7. **Slow, Normal and Fast start unbound.** `-` and `=` step through the speeds, and the Game menu will have all three. Each can still be given a key in the Keys pane or `CaesarIV.ini`.
+
+Still to settle: the Game menu's Command shortcuts as proposed in section 4.
 
 Chosen here unless you say otherwise: keys are stored by position, not by the letter printed on them; two keys per action; the scenario editor gets no new actions; extra mouse buttons and game controllers aren't in this plan.
