@@ -65,13 +65,22 @@ static void take(uint32_t form) {
     }
     if (port_trace("trackpad")) port_log("trackpad: slide %.1f %.1f, pinch %.3f, turn %.2f, tilt %.2f; looks at %.2f %.2f %.2f from %.2f %.2f %.2f, zoom %.4f", x, y, z, t, tilt, MEMF(LOOKED_AT), MEMF(LOOKED_AT + 4), MEMF(LOOKED_AT + 8), MEMF(CAMERA), MEMF(CAMERA + 4), MEMF(CAMERA + 8), MEMF(ZOOM));
 }
+int port_camera_turn(double degrees, double tilt) {      // hotkeys.c: turns and tilts the view at once; 0 while the camera flies a scripted path
+    uint32_t game = MEM32(APP) ? MEM32(MEM32(APP) + APP_GAME) : 0; if (!game) return 0;
+    g_ecx = game; uint32_t control = hle_call_guest(CAMERA_CONTROL, 0, NULL); if (MEM32(control + CONTROL_BUSY)) return 0;
+    on(control, TURN, 2, bits(degrees * M_PI / 180), bits(tilt * M_PI / 180)); at_once(); return 1;      // the tilt stops at the game's own steepest and flattest view
+}
+void port_camera_angles(double *heading, double *down) {      // where the view looks, in degrees: its heading, and how far below the horizon
+    double d[3], far = 0; for (int i = 0; i < 3; i++) d[i] = MEMF(LOOKED_AT + 4 * i) - MEMF(CAMERA + 4 * i), far += d[i] * d[i]; far = sqrt(far);
+    *heading = atan2(d[1], d[0]) * 180 / M_PI; *down = far > 0 ? -asin(d[2] / far) * 180 / M_PI : 0;
+}
 int port_camera_moved(void) {                  // since the last frame; the frame limit is 60 then, also on battery
     static float was[6]; float now[6]; for (int i = 0; i < 3; i++) now[i] = MEMF(CAMERA + 4 * i), now[3 + i] = MEMF(LOOKED_AT + 4 * i);
     int moved = memcmp(now, was, sizeof now) != 0; memcpy(was, now, sizeof now); return moved;
 }
 static void city_input(void) {                 // then the game's own, on the same stack frame
     static int ready; if (!ready) ready = 1, port_log("city ready at frame %u, %.2f s", port_frames, port_seconds()), port_animtables_report("when the city was ready"), port_skeletons_report("when the city was ready");      // for measuring how long loading takes
-    uint32_t form = g_ecx, eax = g_eax, edx = g_edx; take(form); g_ecx = form, g_eax = eax, g_edx = edx; recomp_lookup(CITY_INPUT)();
+    uint32_t form = g_ecx, eax = g_eax, edx = g_edx; port_hotkeys_city(); take(form); g_ecx = form, g_eax = eax, g_edx = edx; recomp_lookup(CITY_INPUT)();
 }
 static void wheel_zoom(void) {                 // a panel that doesn't scroll passes the wheel on to the map; not for a slide
     if (line_frame && port_frames - line_frame < 4) RET(0, 2);

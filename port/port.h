@@ -58,5 +58,10 @@ uint32_t port_call_this(uint32_t fn, uint32_t self, int n, const uint32_t *a);  
 // hotkeys.c: the key map in CaesarIV.ini, and the game's own key table rewritten from it (docs/hotkeys-plan.md)
 void port_hotkeys_init(void), port_hotkeys_frame(void); int port_store_text(const char *name, char *out, size_t n);
 int port_hotkeys_bind(const char *action, const char *keys);      // "PauseGame", "K, Pause": into CaesarIV.ini and the game's table
+int port_hotkeys_key(int down, unsigned vk, int repeat);            // main.m's pump, before the game sees a key: 1 if it is bound to the port's own handling (routes P and C)
+int port_hotkeys_do(const char *action, int down);                  // INPUT's "do": an action as its key would run it
+void port_hotkeys_let_go(void);                                      // main.m: the app went to the background; held turns stop
+void port_hotkeys_city(void);                                        // trackpad.c: the city's input step, where pressed controls and held turns run
+int port_camera_turn(double degrees, double tilt); void port_camera_angles(double *heading, double *down);     // trackpad.c: the game's camera
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock
 void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void), port_animtables_init(void), port_animtables_report(const char *when), port_count_frame(void);

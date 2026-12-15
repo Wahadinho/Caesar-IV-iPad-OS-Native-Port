@@ -363,7 +363,7 @@ static void scrolled(int begins, int fingers, int option, double dx, double dy) 
     if (fingers && trackpad()) { port_slide(begins, option, dx, dy, stage.frame.size.height); return; }
     static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
 }
-// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk [control] [shift] [option]; frame hold vk; frame release vk; frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window); frame bind PauseGame = K, Pause (as the Keys pane will)", in game pixels (< in a text is backspace). They are posted as Mac events
+// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk [control] [shift] [option]; frame hold vk; frame release vk; frame do action (as its key would run it); frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window); frame bind PauseGame = K, Pause (as the Keys pane will)", in game pixels (< in a text is backspace). They are posted as Mac events
 // and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart. "trackpad" is the menu's command. "slide dx dy", "glide dx dy" (after a slide), "pinch ratio", "twist degrees" and "wheel notches" act where the
 // pointer is, over 20 frames; AppKit has no way to make such events, so these start one step later.
 extern uint32_t port_frames; enum { SCRIPTED = 4242 }; static NSEventModifierFlags held;
@@ -371,14 +371,14 @@ static void post_mouse(NSEventType ty, int x, int y) { [NSApp postEvent:[NSEvent
 static void post_flags(NSEventModifierFlags f) { [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:f timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:58] atStart:NO]; }
 static void post_key(int vk, int down) { unsigned short c = 0; while (c < 127 && VK[c] != vk) c++; [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:c] atStart:NO]; }
 static void scripted(const char *s) {
-    static size_t at; static int up, x, y, kind; int n; unsigned f; char w[16];       // kind: 0 key, 1 left, 2 right
+    static size_t at; static int up, x, y, kind; int n; unsigned f; char w[16]; static char action[64];     // kind: 0 key, 1 left, 2 right, 3 an action
     static NSEventModifierFlags key_mods;     // held with the key, and let go with it
     enum { FRAMES = 20 }; static int left, glides; static double gx, gy, ratio, degrees; static uint32_t last;
     if (left) {
         if (port_frames == last) return; last = port_frames; double shown = stage.frame.size.width / view.bounds.size.width, kx = ratio_x() / shown * FRAMES, ky = ratio_y() / shown * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, held != 0, gx / kx, gy / ky);      // game pixels to points on the screen
         if (trackpad()) port_pinch(pow(ratio, 1.0 / FRAMES)), port_twist(degrees / FRAMES); left--; return;
     }
-    if (up && port_frames > (uint32_t)up) { if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else { post_key(x, 0); if (key_mods) post_flags(held), key_mods = 0; } up = 0; return; }
+    if (up && port_frames > (uint32_t)up) { if (kind == 3) port_hotkeys_do(action, 0); else if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else { post_key(x, 0); if (key_mods) post_flags(held), key_mods = 0; } up = 0; return; }
     if (up || !s[at] || sscanf(s + at, " %u %15[^ ;]%n", &f, w, &n) < 2 || port_frames < f) return;
     if (!strcmp(w, "key")) {
         int used = 0; sscanf(s + at + n, "%d%n", &x, &used); key_mods = 0;
@@ -387,6 +387,11 @@ static void scripted(const char *s) {
         post_key(x, 1); kind = 0; up = (int)port_frames + 4;
     }
     else if (!strcmp(w, "hold") || !strcmp(w, "release")) post_key(atoi(s + at + n), w[0] == 'h');     // a key held down until its release
+    else if (!strcmp(w, "do")) {              // "do 11/402": the action, as its key would run it, let go 4 frames later
+        const char *b = s + at + n; while (*b == ' ') b++; const char *e = strchr(b, ';'); snprintf(action, sizeof action, "%.*s", (int)(e ? e - b : (long)strlen(b)), b);
+        for (size_t l = strlen(action); l && action[l - 1] == ' '; ) action[--l] = 0;
+        port_hotkeys_do(action, 1); kind = 3; up = (int)port_frames + 4;
+    }
     else if (!strcmp(w, "bind")) {            // "bind Editor QuickSave = F5": the action, then its keys
         char b[300]; const char *e = strchr(s + at + n, ';'); snprintf(b, sizeof b, "%.*s", (int)(e ? e - (s + at + n) : (long)strlen(s + at + n)), s + at + n);
         char *eq = strchr(b, '='), *name = b; if (eq) { *eq = 0; for (char *t = eq - 1; t >= b && *t == ' '; t--) *t = 0; while (*name == ' ') name++; port_hotkeys_bind(name, eq + 1); }
@@ -444,7 +449,7 @@ static void pump(void) {
             case NSEventTypeRotate: if (in && trackpad()) port_twist(e.rotation); break;
             case NSEventTypeKeyDown: case NSEventTypeKeyUp: {
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;      // Cmd-Q and friends are the Mac's
-                uint8_t v = e.keyCode < 128 ? VK[e.keyCode] : 0; if (v) hle_input_key(e.type == NSEventTypeKeyDown, v, SC[v]);
+                uint8_t v = e.keyCode < 128 ? VK[e.keyCode] : 0; if (v && !port_hotkeys_key(e.type == NSEventTypeKeyDown, v, e.isARepeat)) hle_input_key(e.type == NSEventTypeKeyDown, v, SC[v]);   // unless the port's hotkeys take it
                 continue; }                                                   // not to AppKit: it would beep
             case NSEventTypeFlagsChanged: flags(e); break;
             default: break;
@@ -453,6 +458,7 @@ static void pump(void) {
         }
     }
     port_lists();
+    static BOOL active; if (active && !NSApp.active) port_hotkeys_let_go(); active = NSApp.active;      // a key let go in another app never comes back up here
     if (closing) { closing = 0; uint32_t h = win_h ? win_h : hle_first_hwnd(); if (h) hle_post_message(h, 0x10, 0, 0); }
     const char *shot = getenv("QUIT_AFTER"); static double t0; double now = CACurrentMediaTime(); if (!t0) t0 = now;
     if (shot && now - t0 > atof(shot)) { port_log("QUIT_AFTER reached"); hle_exit(0); }

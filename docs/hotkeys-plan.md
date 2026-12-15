@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results").
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results").
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -128,7 +128,7 @@ Route: **T** the game's table, **P** pressing the game's control, **C** the game
 In the pump, before the game sees them:
 
 1. **A Command chord** goes to the menu bar, as today. A Game menu item with a Command shortcut queues its action just as a key would.
-2. **A key bound to a P, C or O action** on the screen in front is not passed to the game. The action is queued and runs at the city's next input step, on the game's thread. That step is the hook `port/trackpad.c` already has on `EEUIFMainGame`'s input read, where the trackpad moves the camera. A held action runs every frame until the key comes up.
+2. **A key bound to a P, C or O action** on the screen in front is not passed to the game (since step 2, on the city's screen). The action is queued and runs at the city's next input step, on the game's thread. That step is the hook `port/trackpad.c` already has on `EEUIFMainGame`'s input read, where the trackpad moves the camera. A held action runs every frame until the key comes up.
 3. **Everything else** passes to the game as today, where the rewritten table decides.
 
 While a text field has the focus, nothing is caught: every key goes to the game as typed.
@@ -167,7 +167,7 @@ While a text field has the focus, nothing is caught: every key goes to the game 
 - `do <action>`: runs an action through the dispatcher, as a key bound to it would (step 2).
 - `bind <action> = <keys>`: changes the test's map through the same code the Keys pane uses (step 1).
 - `keys`: a picture of the Keys pane, like `settings` (step 5).
-- `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera. Since step 1 it logs the bindings that fire, the screen in front, the controls pressed, and the game speed and pause.
+- `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera. Since step 1 it logs the bindings that fire, the screen in front, the controls pressed, and the game speed and pause; since step 2 also the keys the port catches, the controls it presses, and the degrees each held turn or tilt moved the view.
 
 Tests set `PORT_USER` and `FPS=60`, as other scripted runs do. Each test then has its own `CaesarIV.ini`, so your map, saves and window size are never touched.
 
@@ -284,7 +284,7 @@ Every step ends with its check run and a commit. As before, each step starts onl
 
 *Check:* with the defaults, every game key does what it did, and the step 0 run gives the same log and pictures. With a test's `CaesarIV.ini` moving Pause from P to K, P does nothing and K pauses. With `Mac Keys` at 0, the game's table is untouched.
 
-**Step 2. Speed and camera (1 day).** Slow, Normal, Fast and Pause by pressing the buttons; turning and tilting held, through the camera functions; the `-` and `=` second keys.
+**Step 2. Speed and camera (1 day). Done 15 December 2026; see "Step 2 results".** Slow, Normal, Fast and Pause by pressing the buttons; turning and tilting held, through the camera functions; the `-` and `=` second keys.
 
 *Check:* each speed key gives the same log line and the same picture of the speed buttons as a click on them. The game speed reads 25, 100 or 300 (the settings file's values), or 0 when paused. Checked at 1280 × 800 and at a second size. Holding Q for a second turns by the set rate. Tilting stops at the game's limits. Both work while the game is paused.
 
@@ -511,6 +511,77 @@ INPUT="(step 0's) ...; 3180 key 80; 3240 key 46; 3300 key 46 shift" port/run.sh
 
 - **Step 2** starts with the dispatcher: catching keys in the pump for routes P, C and O, which step 1 left out since none of those actions does anything yet. The speed buttons are `11/400` to `11/403`.
 - **The list of controls is raw.** Which of the 880 the Keys pane offers, grouped and named by the game's own text, is for steps 3 to 5.
+
+## Step 2 results (15 December 2026)
+
+`port/hotkeys.c` now also catches keys for actions the game's table doesn't run. Sources as above: (C) the translated code, (R) the runs.
+
+### What it does
+
+- **The dispatcher** (`port_hotkeys_key`) is called from the pump in `port/main.m` before a key reaches the game. It keeps a key from the game when all of these hold:
+  - the map is on;
+  - the screen in front is the city's (form 11). Other screens come with the actions that need them;
+  - no text field on that screen has the focus. This is the game's own test, the focused control's slot 8, which `0x581630` asks before its bindings;
+  - the key, with the modifiers held, is bound to one of the city's route P or C actions.
+
+  The key's release is kept from the game too, and so are the Mac's repeats while it is held. Every other key reaches the game as before.
+- **Pressing a control (route P)** runs at the city's next input step, in the hook `trackpad.c` already has.
+  - The control is looked up by its number (`0x57E950`). The form's map at +0xE0 is keyed by the control's number at +0x4C (C).
+  - It is pressed only if a click could reach it. These are the tests of the game's own hit test (`0x57FE30`) and of its buttons' press and release (C):
+    - its form is in front;
+    - it is shown (+0x08) and doesn't pass the mouse through (+0x81);
+    - its layer, the panel it belongs to, isn't hidden. The layer is at +0x84, or found by the control's key through `0x57EF50`; it is hidden when layer+0x10 is set;
+    - a button is on. That is any class built on `UIButton`, found from its run-time type information; it is on when +0x192 is set, which the game's lock list clears. A check box also needs +0x1EA clear.
+  - The press then does what a click's release does: it records the use for the scenario's scripts (`0x58F120`), calls the control's slot 57, and queues its click event (`0x58D0F0`, 1008).
+- **Turning and tilting (route C)**: TurnLeft on Q, TurnRight on E, TiltUp (toward the horizon) on R, TiltDown on F.
+  - While the key is held, each of the city's input steps turns the view by 90 degrees a second, or tilts it by 45, through the camera's own turn (`port_camera_turn` in `trackpad.c`).
+  - Each step moves the view by the time since the last step, at most 0.1 s. So time spent with another screen in front isn't caught up at once.
+  - The game stops the tilt at its own steepest view (89 degrees below the horizon) and its flattest (35).
+  - Q turns the view left: the city on the screen moves right.
+- **The speed buttons** are route P actions: `11/400` pause, `11/402` Slow, `11/401` Normal and `11/403` Fast. They have no key by default, as section 4 proposes, until you choose. A `Mac Key 11/402` entry, or `bind 11/402 = B`, gives Slow a key.
+- **`-` and `=`** are second keys of DecreaseSpeed and IncreaseSpeed, through the game's table. They step through Slow, Normal and Fast as the keypad's keys do.
+- **Clashes are logged.** A key of a route P or C action hides whatever else has it on that screen: "11/402 takes P on screen 11 from the game's PauseGame", or "TurnRight takes 1 on screen 11 from the game's EEUIEHKSelectGroup" (the soldiers' group). Two of the port's own actions on one key are logged too.
+- **Held keys are let go when the app goes to the background.** Their release then goes to the other app, so a turn would otherwise go on (`port_hotkeys_let_go`). Not tried by script: a test run behind other windows is never the active app.
+- **`Mac Keys` 0 or `HOTKEYS=0`**: nothing is caught, and `do` refuses.
+
+### The checks (R)
+
+All in the saved city Caralis, as before. Each run has its own copy of the test folder (`work/port/user-hk2-a` to `-f`, ignored). Its `CaesarIV.ini` gives `11/400` K, `11/402` B, `11/401` N and `11/403` M.
+
+| Run | What happened |
+|---|---|
+| A, 1280 × 800 | Clicks on Slow and Normal, then B, N, M and K. Each key gives the same speed line as the click (`game speed 0`, `1`, `2`), and K "paused". `-` and `=` step the speed. Q held 0.98 s turned the view 87 degrees; E turned it back 88. R and F held 3 s each stop at 89 and 35 degrees below the horizon. With the game paused by P, Q held turned 87 degrees. `do 11/402` and `do 11/401` press their buttons |
+| B, 1920 × 1200 | The same lines from the keys and from clicks at 1.5 times the places, since the game's interface grows with its size. F tilts 43 degrees in 0.98 s. With the panels hidden (U), B logs "isn't shown" and the speed stays; after U again, B presses Slow. With the options in front (Esc), M and Q reach the game, which does nothing with them; back in the city, M presses Fast |
+| C | Return opens the chat, a form of its own (18), and Q reaches it. `bind TurnLeft = Z`: Z turns, Q does nothing. `bind 11/402 = P`: the clash is logged, and P presses Slow instead of pausing. `bind TurnRight = 1` logs the clash with the soldiers' group. `bind 11/402 =` (no key): P pauses again |
+| D, `HOTKEYS=0` | B, Q and `-` do nothing; keypad − slows the game; `do 11/403` refuses |
+| `HEAPCHECK=1`, no trace | All the keys, binds and `do`s above: no use after free or double free, to the end of the run |
+| The THREADS=1 build, which `play.sh` runs | B presses Slow; Q turns 87 degrees in 0.98 s |
+
+**Pictures**: the speed buttons' area is the same to the pixel after each key as after a click on the same button, for Slow, Normal and Fast, at both sizes. The area is 130 × 30 pixels at 1280 × 800 and 195 × 45 at 1920 × 1200. Between two different speeds it differs in 1523 and 3568 pixels. Between pictures before and after Q, the houses on the left move to the right.
+
+**Not tried**: a text field on the city's own screen. Its only ones are a granary's name and the chat, and the chat opens as a screen of its own. The dispatcher asks the game's own question, so a key typed into such a field would reach the field.
+
+**Test setup**: the Dell isn't connected now.
+- On the built-in screen, the game in its own full screen mode (`Full Screen Mode` 1, the test folders' setting) takes 1920 × 1200 despite `SIZE`, and the clicks miss. So each test's `CaesarIV.ini` has `Full Screen Mode` 0. Run B also sets `Game Window Width` 1920 and `Game Window Height` 1200.
+- In that full screen mode, with the window size left at 1280 × 800, the city's 3D view filled only the top-left 1280 × 800 of the 1920 × 1200 picture. This was seen only in that test setting and wasn't looked into.
+
+The command for run A:
+
+```
+SIZE=1280x800 BEHIND=1 NO_DIALOGS=1 FPS=60 T=100 TRACE=hotkeys PORT_USER=work/port/user-hk2-a SHOT=2340,2400,2460,2520,2580,2640,2880 \
+INPUT="200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click 324 645; 2300 click 1124 777; 2320 move 640 300; 2360 click 1156 777; 2380 move 640 300; 2420 key 66; 2480 key 78; 2540 key 77; 2600 key 75; 2660 key 78; 2720 key 189; 2780 key 187; 2840 click 1188 777; 2860 move 640 300; 2900 hold 81; 2960 release 81; 3000 hold 69; 3060 release 69; 3100 hold 82; 3280 release 82; 3300 hold 70; 3480 release 70; 3500 key 80; 3540 hold 81; 3600 release 81; 3620 key 80; 3700 do 11/402; 3760 do TurnRight; 3800 do PauseGame; 3860 do 11/401" port/run.sh
+```
+
+### Scripted input added (`port/main.m`)
+
+- `do <action>`: runs one of the port's own actions as its key would, and lets go of it 4 frames later. `do 11/402` presses Slow; `do TurnLeft` turns for those 4 frames. For the game's own actions it says that their keys run them.
+
+### What step 2 changes for the next steps
+
+- **Step 3** presses the build buttons the same way. A building inside a closed panel is on a hidden layer, so it isn't pressed. So the panel's button is pressed first, and the building's at the next input step, once the panel is shown.
+- **Other screens**, such as the options' Save and Load in step 4, need their own place to run a press. The city's input step runs only while the city is in front.
+- **Slow, Normal and Fast** still need keys from you (section 4).
+- **No turn arrows:** no control in the city's list is named as one, so the turn arrows' own step through route P (section 2) is left out until one is found.
 
 ## Decisions
 

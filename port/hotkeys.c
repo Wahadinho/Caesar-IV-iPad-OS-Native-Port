@@ -2,7 +2,10 @@
 // line for each action whose keys differ from the defaults ("Mac Key PauseGame" = "K, Pause"; empty for none). "Mac Keys" 0
 // leaves the game's key table as shipped; HOTKEYS=0 or 1 overrules it. Step 1: the actions, the map, and the game's own
 // table rewritten from it. The defaults are the game's keys, less Delete and Shift-Delete, which remove soldiers without
-// asking. TRACE=hotkeys also names each of the game's bindings that fires and each control pressed with the mouse.
+// asking, plus - and = for slower and faster. Step 2: the dispatcher, for keys the table doesn't run: pressing the game's
+// own controls (the speed buttons are 11/400 to 11/403), and turning and tilting the view while Q, E, R or F is held.
+// TRACE=hotkeys also names each of the game's bindings that fires, each control pressed, and what the dispatcher does.
+#include <math.h>
 #include <pthread.h>
 #include "port.h"
 extern uint32_t port_frames; extern char port_root[];
@@ -27,6 +30,13 @@ enum {                                         // the game's own
     CTRL_ID = 0x4C, CTRL_KEY = 0x58,                          // a control's number in its form, and its key in dbuicontrols.dat
     CITY_SPEED = 0x214, PAUSE_CHAIN = 0xD1B344,               // the city form's speed; paused is the byte at [[[PAUSE_CHAIN]+0x34]+0x15C]+0x11C
     CITY = 11, EDITOR = 40,                                   // form numbers
+    CONTROL_OF = 0x57E950,                                    // UIForm: a live control by its number in the form, or 0
+    USED = 0x58F120, CLICK_SLOT = 0xE4, EVENT = 0x58D0F0, CLICKED = 1008,    // what a click's release runs: the use recorded for the scenario's
+                                                              // scripts (cdecl: number, form), the control's slot 57, then its click event queued
+    FORM_FOCUS = 0xFC, TAKES_KEYS_SLOT = 0x20,                // the form's focused control; its slot 8: whether it takes keys, as a text field does
+    CTRL_SHOWN = 0x08, CTRL_SEE_THROUGH = 0x81, CTRL_LAYER = 0x84,       // what a click can reach (the form's hit test, 0x57FE30): a control shown,
+    LAYER_OF = 0x57EF50, LAYER_HIDDEN = 0x10,                 // not passing the mouse through, on a layer (its panel) not hidden; the layer by the control's key
+    BUTTON_ON = 0x192, CHECKBOX_OFF = 0x1EA,                  // a UIButton's press and release do nothing unless it is on; a UICheckBox's, if this is set
 };
 
 static const char *const DIK_NAME[256] = {     // as CaesarIV.ini names them: by their place on a US keyboard
@@ -204,7 +214,8 @@ enum { MAX_FORMS = 48 };
 static struct action {
     char name[64], game[100]; char route;      // its name after "Mac Key "; the game's name for it, or the control's
     uint32_t forms[MAX_FORMS]; int n_forms; uint8_t held;      // T: the screens it has keys on, by number
-    uint32_t form, control;                    // P
+    uint32_t form, control;                    // P: the control's form and number; C: the city
+    int8_t turn, tilt;                         // C: which way, as the camera's own turn takes them
     chord def[MAX_KEYS], now[MAX_KEYS], want[MAX_KEYS]; int n_def, n_now, n_want;      // its keys by default, in the game's table now, in the map
 } *actions; static size_t n_actions, cap_actions;
 static struct slot { int action; uint32_t form, hk; } *slots; static size_t n_slots, cap_slots;   // the live bindings of each action on each screen, in order
@@ -242,6 +253,17 @@ static void make_actions(void) {
     }
     static const char *const KEYLESS[] = { "AdminReport", "PeopleReport", "ResourcesReport", "FollowUnitNoWatchZoom" };   // known to the game, on no key
     for (size_t i = 0; i < sizeof KEYLESS / sizeof *KEYLESS; i++) { struct action *a = new_action(KEYLESS[i], KEYLESS[i], 'T'); a->forms[a->n_forms++] = CITY; }
+    for (size_t i = 0; i < n_actions; i++) {   // the MacBook has no keypad: - and = as second keys for the speed
+        struct action *a = &actions[i]; uint8_t k = !strcmp(a->name, "DecreaseSpeed") ? 0x0C : !strcmp(a->name, "IncreaseSpeed") ? 0x0D : 0;
+        if (k && a->n_def < MAX_KEYS) a->def[a->n_def++] = (chord){ k, { 0 } };
+    }
+    static const struct { const char *name, *does; uint8_t key; int8_t turn, tilt; } CAMERA[] = {      // route C, held
+        { "TurnLeft", "turns the view left", 0x10, 1, 0 }, { "TurnRight", "turns the view right", 0x12, -1, 0 },
+        { "TiltUp", "tilts the view up, toward the horizon", 0x13, 0, 1 }, { "TiltDown", "tilts the view down, toward the ground", 0x21, 0, -1 } };
+    for (size_t i = 0; i < sizeof CAMERA / sizeof *CAMERA; i++) {
+        struct action *a = new_action(CAMERA[i].name, CAMERA[i].does, 'C'); a->form = CITY, a->held = 1, a->turn = CAMERA[i].turn, a->tilt = CAMERA[i].tilt;
+        a->def[0] = (chord){ CAMERA[i].key, { 0 } }; a->n_def = 1;
+    }
     for (size_t i = 0; i < n_controls; i++) {
         const struct control *c = &controls[i];
         if ((c->type != 1 && c->type != 2 && c->type != 11 && c->type != 1012) || !strncmp(c->name, "zzz", 3) || c->name[0] == 'x') continue;   // buttons, check boxes, radio buttons, buildings; not the game's unused ones
@@ -338,6 +360,138 @@ static void check_conflicts(void) {           // two actions on one key on one s
     }
 }
 
+// ---- the dispatcher: keys for the actions the table doesn't run. Route P presses the game's own control, as a click on it
+// does; route C turns or tilts the view while its key is held. main.m's pump hands it each key before the game sees it.
+// A key bound to such an action on the screen in front is kept from the game, unless a text field has the focus; what it
+// does runs at the city's next input step (trackpad.c's hook), on the game's thread. Step 2: on the city's screen only.
+enum { TURN_RATE = 90, TILT_RATE = 45, MAX_HOLDS = 8, MAX_QUEUE = 8 };     // degrees a second
+static const uint8_t DIK_OF_VK[256] = {        // Windows' virtual keys, as main.m sends them, to DirectInput's codes
+    [0x1B] = 0x01, ['1'] = 0x02, ['2'] = 0x03, ['3'] = 0x04, ['4'] = 0x05, ['5'] = 0x06, ['6'] = 0x07, ['7'] = 0x08, ['8'] = 0x09,
+    ['9'] = 0x0A, ['0'] = 0x0B, [0xBD] = 0x0C, [0xBB] = 0x0D, [0x08] = 0x0E, [0x09] = 0x0F, ['Q'] = 0x10, ['W'] = 0x11, ['E'] = 0x12,
+    ['R'] = 0x13, ['T'] = 0x14, ['Y'] = 0x15, ['U'] = 0x16, ['I'] = 0x17, ['O'] = 0x18, ['P'] = 0x19, [0xDB] = 0x1A, [0xDD] = 0x1B,
+    [0x0D] = 0x1C, ['A'] = 0x1E, ['S'] = 0x1F, ['D'] = 0x20, ['F'] = 0x21, ['G'] = 0x22, ['H'] = 0x23, ['J'] = 0x24, ['K'] = 0x25,
+    ['L'] = 0x26, [0xBA] = 0x27, [0xDE] = 0x28, [0xC0] = 0x29, [0xDC] = 0x2B, ['Z'] = 0x2C, ['X'] = 0x2D, ['C'] = 0x2E, ['V'] = 0x2F,
+    ['B'] = 0x30, ['N'] = 0x31, ['M'] = 0x32, [0xBC] = 0x33, [0xBE] = 0x34, [0xBF] = 0x35, [0x6A] = 0x37, [0x20] = 0x39, [0x70] = 0x3B,
+    [0x71] = 0x3C, [0x72] = 0x3D, [0x73] = 0x3E, [0x74] = 0x3F, [0x75] = 0x40, [0x76] = 0x41, [0x77] = 0x42, [0x78] = 0x43, [0x79] = 0x44,
+    [0x67] = 0x47, [0x68] = 0x48, [0x69] = 0x49, [0x6D] = 0x4A, [0x64] = 0x4B, [0x65] = 0x4C, [0x66] = 0x4D, [0x6B] = 0x4E, [0x61] = 0x4F,
+    [0x62] = 0x50, [0x63] = 0x51, [0x60] = 0x52, [0x6E] = 0x53, [0x7A] = 0x57, [0x7B] = 0x58, [0x6F] = 0xB5, [0x13] = 0xC5, [0x24] = 0xC7,
+    [0x26] = 0xC8, [0x21] = 0xC9, [0x25] = 0xCB, [0x27] = 0xCD, [0x23] = 0xCF, [0x28] = 0xD0, [0x22] = 0xD1, [0x2D] = 0xD2, [0x2E] = 0xD3,
+};
+static int caught[256];                        // by virtual key: 1 + the action its key down was kept from the game for
+static int queue[MAX_QUEUE], n_queue;          // controls to press at the city's next input step
+static struct hold { int action; double last, held, heading, down; } holds[MAX_HOLDS]; static int n_holds;
+
+static unsigned mask_of(const chord *c) {      // as a UIHotKey keeps its modifiers: 1 Shift, 2 Control, 4 Option
+    unsigned m = 0;
+    for (int i = 0; i < 3; i++) { uint8_t d = c->mod[i]; m |= d == 0xE1 || d == 0x2A || d == 0x36 ? 1 : d == 0xE0 || d == 0x1D || d == 0x9D ? 2 : d == 0xE2 || d == 0x38 || d == 0xB8 ? 4 : 0; }
+    return m;
+}
+static unsigned held_mask(void) { return (hle_input_vk(0x10) & 0x80 ? 1u : 0) | (hle_input_vk(0x11) & 0x80 ? 2u : 0) | (hle_input_vk(0x12) & 0x80 ? 4u : 0); }
+static uint32_t front_form(void) {             // the last of the manager's open forms
+    uint32_t mgr = MEM32(MANAGER); if (!mgr) return 0;
+    uint32_t first = MEM32(mgr + MGR_FORMS), end = MEM32(mgr + MGR_FORMS + 4); return end > first ? MEM32(end - 4) : 0;
+}
+static int typing(uint32_t form) {             // the game's own test, before its bindings: the focused control takes keys
+    uint32_t f = MEM32(form + FORM_FOCUS); return f && (port_call_this(MEM32(MEM32(f) + TAKES_KEYS_SLOT), f, 0, NULL) & 0xFF) != 0;
+}
+static int dispatched(const struct action *a) { return a->route == 'P' || a->route == 'C'; }
+static int bound(uint32_t number, uint8_t dik, unsigned mask) {      // the dispatcher's action for this key on this screen, or -1
+    for (size_t i = 0; i < n_actions; i++) {
+        const struct action *a = &actions[i]; if (!dispatched(a) || a->form != number) continue;
+        for (int k = 0; k < a->n_want; k++) if (a->want[k].key == dik && mask_of(&a->want[k]) == mask) return (int)i;
+    }
+    return -1;
+}
+static int derives(uint32_t obj, const char *name) {    // its class, or one it is built on, by its run-time type information
+    uint32_t vt = MEM32(obj), col = vt ? MEM32(vt - 4) : 0, hier = col ? MEM32(col + 16) : 0; if (!hier) return 0;
+    uint32_t n = MEM32(hier + 8), bases = MEM32(hier + 12);
+    for (uint32_t i = 0; i < n && i < 16; i++) { uint32_t b = MEM32(bases + 4 * i), td = b ? MEM32(b) : 0; const char *s = td ? (const char *)hle_ptr(td + 8) : NULL; if (s && !strcmp(s, name)) return 1; }
+    return 0;
+}
+static int can_press(uint32_t form, uint32_t c) {      // what a player could click: in the form in front, shown, its panel shown; a button not locked
+    uint32_t layer = MEM32(c + CTRL_LAYER); if (!layer) layer = port_call_this(LAYER_OF, form, 1, (uint32_t[]){ MEM32(c + CTRL_KEY) });
+    if (front_form() != form || !MEM8(c + CTRL_SHOWN) || MEM8(c + CTRL_SEE_THROUGH) || !layer || MEM32(layer + LAYER_HIDDEN)) return 0;
+    if (derives(c, ".?AVUIButton@@") && !MEM8(c + BUTTON_ON)) return 0;
+    return !derives(c, ".?AVUICheckBox@@") || !MEM8(c + CHECKBOX_OFF);
+}
+static void press(const struct action *a) {    // as a click's release on it (0x5989E0) does, with no pointer
+    uint32_t form = form_of(a->form), id = a->control, c = form ? port_call_this(CONTROL_OF, form, 1, &id) : 0;
+    if (!c || MEM32(c + CTRL_ID) != id) { port_log("hotkeys: %s (%s): no such control in its form now", a->name, a->game); return; }
+    if (!can_press(form, c)) { if (port_trace("hotkeys")) port_log("hotkeys: frame %u, %s (%s) isn't shown or can't be clicked now, so not pressed", port_frames, a->name, a->game); return; }
+    call_cdecl(USED, 2, (uint32_t[]){ id, a->form });
+    port_call_this(MEM32(MEM32(c) + CLICK_SLOT), c, 0, NULL);
+    port_call_this(EVENT, c, 1, (uint32_t[]){ CLICKED });
+    if (port_trace("hotkeys")) { char k[96]; port_log("hotkeys: frame %u, pressed %s (%s, %s)", port_frames, a->name, a->game, class_of(c, k, sizeof k)); }
+}
+static void start(int ai, const char *by) {
+    const struct action *a = &actions[ai];
+    if (port_trace("hotkeys")) port_log("hotkeys: frame %u, %s: %s (%s)", port_frames, by, a->name, a->game);
+    if (a->route == 'P') { if (n_queue < MAX_QUEUE) queue[n_queue++] = ai; return; }
+    for (int i = 0; i < n_holds; i++) if (holds[i].action == ai) return;
+    double h, d; port_camera_angles(&h, &d); if (n_holds < MAX_HOLDS) holds[n_holds++] = (struct hold){ ai, port_seconds(), 0, h, d };
+}
+static void stop(int ai) {
+    for (int i = 0; i < n_holds; i++) {
+        if (holds[i].action != ai) continue;
+        if (port_trace("hotkeys")) {
+            double h, d; port_camera_angles(&h, &d); double turned = fmod(h - holds[i].heading + 540, 360) - 180;
+            port_log("hotkeys: frame %u, %s let go after %.2f s: heading %.1f -> %.1f (%+.1f), %.1f -> %.1f degrees below the horizon", port_frames, actions[ai].name, holds[i].held, holds[i].heading, h, turned, holds[i].down, d);
+        }
+        holds[i] = holds[--n_holds]; return;
+    }
+}
+int port_hotkeys_key(int down, unsigned vk, int repeat) {     // from main.m's pump: 1 if the key is kept from the game
+    vk &= 0xFF;
+    if (!down) { int ai = caught[vk] - 1; if (ai < 0) return 0; caught[vk] = 0; stop(ai); return 1; }
+    if (caught[vk]) return 1;                  // held: the Mac repeats it
+    if (repeat || on != 1 || !DIK_OF_VK[vk] || !pthread_main_np()) return 0;
+    uint32_t front = front_form(), number = front ? MEM32(front + FORM_NUMBER) : 0;
+    if (number != CITY || typing(front)) return 0;
+    int ai = bound(number, DIK_OF_VK[vk], held_mask()); if (ai < 0) return 0;
+    char by[48], k[32]; chord c = { DIK_OF_VK[vk], { 0 } }; snprintf(by, sizeof by, "key %s", keys_text(&c, 1, k, sizeof k));
+    caught[vk] = ai + 1; start(ai, by); return 1;
+}
+void port_hotkeys_let_go(void) {               // main.m: the app went to the background, where the keys' ups now go
+    for (int v = 0; v < 256; v++) if (caught[v]) stop(caught[v] - 1), caught[v] = 0;
+}
+int port_hotkeys_do(const char *name, int down) {    // as the action's key would
+    struct action *a = NULL; for (size_t i = 0; i < n_actions && !a; i++) if (!strcasecmp(actions[i].name, name)) a = &actions[i];
+    if (!a) { port_log("hotkeys: do %s: no such action", name); return 0; }
+    if (!dispatched(a)) { if (down) port_log("hotkeys: do %s: the game's own table runs it, by its keys", a->name); return 0; }
+    if (!down) { stop((int)(a - actions)); return 1; }
+    uint32_t front = front_form(), number = front ? MEM32(front + FORM_NUMBER) : 0;
+    if (on != 1 || number != a->form || number != CITY || typing(front)) { port_log("hotkeys: do %s: not now (the map is off, its screen isn't in front, or a text field has the focus)", a->name); return 0; }
+    start((int)(a - actions), "do"); return 1;
+}
+void port_hotkeys_city(void) {                 // trackpad.c: the city's input step, before the game's own
+    for (int i = 0; i < n_queue; i++) press(&actions[queue[i]]);
+    n_queue = 0; double now = port_seconds();
+    for (int i = 0; i < n_holds; i++) {
+        struct hold *h = &holds[i]; const struct action *a = &actions[h->action];
+        double dt = now - h->last; if (dt > 0.1) dt = 0.1; if (dt <= 0) continue;      // after another screen was in front, not all of that time
+        h->last = now; if (port_camera_turn(a->turn * TURN_RATE * dt, a->tilt * TILT_RATE * dt)) h->held += dt;
+    }
+}
+static void check_caught(void) {               // a dispatcher's key hides whatever else has it on its screen
+    for (size_t i = 0; i < n_actions; i++) {
+        const struct action *a = &actions[i]; if (!dispatched(a)) continue;
+        uint32_t form = form_of(a->form);
+        for (int k = 0; k < a->n_want; k++) {
+            const chord *c = &a->want[k]; char t[32]; keys_text(c, 1, t, sizeof t);
+            for (size_t j = i + 1; j < n_actions; j++) {
+                const struct action *b = &actions[j]; if (!dispatched(b) || b->form != a->form) continue;
+                for (int m = 0; m < b->n_want; m++) if (b->want[m].key == c->key && mask_of(&b->want[m]) == mask_of(c)) port_log("hotkeys: %s and %s both have %s on screen %u", a->name, b->name, t, a->form);
+            }
+            uint32_t layers = form ? MEM32(form + FORM_LAYERS) : 0, end = form ? MEM32(form + FORM_LAYERS + 4) : 0;
+            for (uint32_t l = layers; l && l < end; l += 16) for (uint32_t b = MEM32(l + 4); b < MEM32(l + 8); b += 4) {
+                uint32_t hk = MEM32(b); if (!MEM8(hk + HK_ON) || MEM32(hk + HK_KEY) != key_object(c->key) || MEM32(hk + HK_MASK) != mask_of(c)) continue;
+                const char *what = NULL; char cls[96]; for (size_t s = 0; s < n_slots && !what; s++) if (slots[s].hk == hk) what = actions[slots[s].action].name;
+                port_log("hotkeys: %s takes %s on screen %u from the game's %s", a->name, t, a->form, what ? what : class_of(MEM32(hk + HK_PRESS), cls, sizeof cls));
+            }
+        }
+    }
+}
+
 // ---- the map
 static int map_on(void) {
     const char *e = getenv("HOTKEYS"); if (e) return atoi(e) != 0;
@@ -350,17 +504,17 @@ static void read_map(struct action *a) {       // its keys from CaesarIV.ini, or
     chord k[MAX_KEYS]; int n = parse_keys(v, k);
     if (n < 0) { port_log("hotkeys: CaesarIV.ini \"%s\" = \"%s\" not understood, its defaults kept", line, v); return; }
     memcpy(a->want, k, sizeof k); a->n_want = n;
-    if (a->route == 'P') port_log("hotkeys: CaesarIV.ini \"%s\" = \"%s\" (%s): pressing controls by key comes in step 2", line, v, a->game);
 }
 static void use_map(void) {
     int changed = 0; char was[100], now[100];
     for (size_t i = 0; i < n_actions; i++) {
         struct action *a = &actions[i]; read_map(a);
+        if (dispatched(a) && !same(a->want, a->n_want, a->def, a->n_def)) port_log("hotkeys: %s (%s): %s", a->name, a->game, keys_text(a->want, a->n_want, now, sizeof now)[0] ? now : "no key");
         if (a->route != 'T' || same(a->want, a->n_want, a->now, a->n_now)) continue;
         keys_text(a->now, a->n_now, was, sizeof was); apply((int)i); changed++;
         port_log("hotkeys: %s: %s -> %s", a->name, was[0] ? was : "no key", keys_text(a->now, a->n_now, now, sizeof now)[0] ? now : "no key");
     }
-    check_conflicts();
+    check_conflicts(); check_caught();
     port_log("hotkeys: the map is on, %d of the game's actions changed", changed);
 }
 int port_hotkeys_bind(const char *name, const char *keys) {   // as the Keys pane will: into CaesarIV.ini, and into the game's table at once
@@ -371,7 +525,7 @@ int port_hotkeys_bind(const char *name, const char *keys) {   // as the Keys pan
     snprintf(line, sizeof line, "Mac Key %s", a->name); store_set_text(line, keys_text(k, n, text, sizeof text));
     port_log("hotkeys: bind %s = %s, written to CaesarIV.ini", a->name, text[0] ? text : "no key");
     if (!on) { port_log("hotkeys: the map is off (Mac Keys 0), so the game's table is left as it is"); return 1; }
-    memcpy(a->want, k, sizeof k); a->n_want = n; apply((int)(a - actions)); check_conflicts();
+    memcpy(a->want, k, sizeof k); a->n_want = n; apply((int)(a - actions)); check_conflicts(); check_caught();
     return 1;
 }
 
@@ -395,12 +549,12 @@ static void trace_settings(void) {
     char v[200];
     port_log("hotkeys: \"Starting Keyboard Layout\" now %u (0: the city's layer 0 keys, 1: layer 1, 2: both)", MEM32(LAYOUT));
     if (port_store_text("Mac Keys", v, sizeof v)) port_log("hotkeys: CaesarIV.ini \"Mac Keys\" = \"%s\"", v); else port_log("hotkeys: CaesarIV.ini has no \"Mac Keys\"");
-    size_t t = 0, p = 0; for (size_t i = 0; i < n_actions; i++) actions[i].route == 'T' ? t++ : p++;
-    port_log("hotkeys: %zu bindings in the game's table, %zu found live; %zu of the game's actions, %zu controls to press", n_records, n_slots, t, p);
+    size_t t = 0, p = 0, c = 0; for (size_t i = 0; i < n_actions; i++) actions[i].route == 'T' ? t++ : actions[i].route == 'P' ? p++ : c++;
+    port_log("hotkeys: %zu bindings in the game's table, %zu found live; %zu of the game's actions, %zu controls to press, %zu for the camera", n_records, n_slots, t, p, c);
 }
 static void trace_frame(void) {
     uint32_t mgr = MEM32(MANAGER); if (!mgr) return;
-    uint32_t first = MEM32(mgr + MGR_FORMS), end = MEM32(mgr + MGR_FORMS + 4), front = end > first ? MEM32(end - 4) : 0;
+    uint32_t front = front_form();
     static uint32_t was_front, was_held; char a[96], b[96];
     if (front != was_front) {                  // a dialog or panel form in front of the city takes the keys and clicks
         was_front = front;
