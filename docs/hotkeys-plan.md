@@ -201,7 +201,7 @@ Export and import of a map as a file would be easy to add later. It isn't propos
 | Slow, Normal, Fast | Unbound (decision 7): the digits are taken, `-` and `=` step through the speeds, and the Game menu has all three. Each can still be given a key |
 | Turn left, right (held) | Q, E |
 | Tilt up, down (held) | R, F |
-| Roads, clear land, the build menus, the buildings; undo | Unbound (decision 8). Each can be given a key |
+| Roads, clear land, undo, the build menus, the buildings | Unbound (decision 8). Each can be given a key |
 | Overlay menu | O |
 
 Every other action starts unbound.
@@ -663,7 +663,7 @@ Taken by you on 15 December 2026, after step 2:
 
 Taken by you on 15 December 2026, during step 3:
 
-8. **Building has no default keys.** Roads, clear land, the build menus and the buildings start unbound; section 4 had proposed X for roads and C for clear land. Undo, proposed with them on Z, is left unbound too until you say otherwise.
+8. **Building has no default keys.** Roads, clear land, undo, the build menus and the buildings start unbound; section 4 had proposed X for roads, C for clear land and Z for undo. Each can still be given a key.
 
 Still to settle: the Game menu's Command shortcuts as proposed in section 4.
 
