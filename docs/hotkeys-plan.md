@@ -202,7 +202,7 @@ Export and import of a map as a file would be easy to add later. It isn't propos
 | Turn left, right (held) | Q, E |
 | Tilt up, down (held) | R, F |
 | Roads, clear land, undo, the build menus, the buildings | Unbound (decision 8). Each can be given a key |
-| Overlay menu | O |
+| Overlay menu | O (decision 9) |
 
 Every other action starts unbound.
 
@@ -715,6 +715,10 @@ Taken by you on 15 December 2026, after step 2:
 Taken by you on 15 December 2026, during step 3:
 
 8. **Building has no default keys.** Roads, clear land, undo, the build menus and the buildings start unbound; section 4 had proposed X for roads, C for clear land and Z for undo. Each can still be given a key.
+
+Taken by you on 17 December 2026, after step 4:
+
+9. **The overlay menu keeps O**, as section 4 proposed.
 
 Still to settle: the Game menu's Command shortcuts as proposed in section 4.
 
