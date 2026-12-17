@@ -5,8 +5,11 @@
 // asking, plus - and = for slower and faster. Step 2: the dispatcher, for keys the table doesn't run: pressing the game's
 // own controls (the speed buttons are 11/400 to 11/403), and turning and tilting the view while Q, E, R or F is held.
 // Step 3: the build tools, build menus and buildings, unbound by default. A building whose panel is closed gets the panel's
-// button pressed first (read from dbuicontrolevents.dat), then its own at the next input step.
+// button pressed first (read from dbuicontrolevents.dat), then its own at the next input step. Step 4: the overlays (the
+// menu on O), the advisors, the game's other screens and the options' Save and Load; a control on the options or the
+// advisors gets the city's button for that screen pressed first. Presses with another screen in front run from the pump.
 // TRACE=hotkeys also names each of the game's bindings that fires, each control pressed, and what the dispatcher does.
+#include <ctype.h>
 #include <math.h>
 #include <pthread.h>
 #include "port.h"
@@ -36,11 +39,15 @@ enum {                                         // the game's own
     CONTROL_OF = 0x57E950,                                    // UIForm: a live control by its number in the form, or 0
     USED = 0x58F120, CLICK_SLOT = 0xE4, EVENT = 0x58D0F0, CLICKED = 1008,    // what a click's release runs: the use recorded for the scenario's
                                                               // scripts (cdecl: number, form), the control's slot 57, then its click event queued
-    MGR_TOOL = 0x100, TOOL_TYPE = 0x4C, OPEN_PANEL = 0xD1B248,          // the manager's build tool, and a building's type in it; the open build panel
+    MGR_TOOL = 0x100, TOOL_TYPE = 0x4C, OPEN_PANEL = 0xD1B248,          // the manager's build tool, and a building's type in it; the open build panel,
+                                                              // then the overlay menu's open sub-menu and the overlay menu
+    OVERLAYS = 0xD23B84, OVERLAY_NOW = 0x0, OVERLAY_SHOWN = 0x8,         // [[OVERLAYS]]: the overlay's name hash (FNV-1 of its name in lower case; the empty
+                                                              // name's when none), the one before at +4, and whether it is shown (a byte)
     FORM_FOCUS = 0xFC, TAKES_KEYS_SLOT = 0x20,                // the form's focused control; its slot 8: whether it takes keys, as a text field does
     CTRL_SHOWN = 0x08, CTRL_SEE_THROUGH = 0x81, CTRL_LAYER = 0x84,       // what a click can reach (the form's hit test, 0x57FE30): a control shown,
     LAYER_OF = 0x57EF50, LAYER_HIDDEN = 0x10,                 // not passing the mouse through, on a layer (its panel) not hidden; the layer by the control's key
     BUTTON_ON = 0x192, CHECKBOX_OFF = 0x1EA,                  // a UIButton's press and release do nothing unless it is on; a UICheckBox's, if this is set
+    RADIO_SELECTED = 0x1E8,                                   // a UIRadioButton: it is the one selected (a press of it does nothing then)
     BUILDING_STATE = 0x1F8,                                   // a building's button (COPUIFMGBuildingButton, slot 57 0x72E000): 1 can be built; 0 does nothing;
                                                               // others: locked, and a click gets the game's own answer to that
 };
@@ -209,7 +216,10 @@ static void read_controls(void) {
 // The controls' events: 0, a count, then for each a number, another, the control's key, the event (1008, a click), a hash,
 // and two wide strings (0x80000001, length, UTF-16): the event's name and its argument. A build menu's button has
 // "Toggle Group (Param)" with the number of the panel it opens or closes, the group its buildings have in dbuicontrols.dat.
+// The overlay menu's buttons have "Toggle Show Overlay Group" and "Toggle Overlay Group", the same way.
 static struct opener { uint32_t key; int group; } *openers; static size_t n_openers;
+static struct { uint32_t hash; char name[40]; } overlay_names[64]; static int n_overlay_names;     // from the overlay buttons' "ToggleFeedbackOverlay"
+static uint32_t fnv1_lower(const char *t) { uint32_t h = 0x811C9DC5u; for (; *t; t++) h = (h * 0x01000193u) ^ (uint8_t)tolower((unsigned char)*t); return h; }
 static void read_events(void) {
     size_t size = 0, p = 8; uint8_t *d = read_file("dbuicontrolevents.dat", &size); if (!d) return;
     size_t n = size >= 8 ? U32(d, 4) : 0; openers = calloc(n ? n : 1, sizeof *openers);
@@ -220,7 +230,8 @@ static void read_events(void) {
             uint32_t len = U32(d, p + 4); size_t k = 0; for (uint32_t j = 0; j < len && k < sizeof text[t] - 1; j++) text[t][k++] = d[p + 8 + 2 * j] < 128 ? (char)d[p + 8 + 2 * j] : '?';
             text[t][k] = 0; p += 8 + 2 * (size_t)len;
         }
-        if (!strncmp(text[0], "Toggle Group", 12) && text[1][0] >= '0' && text[1][0] <= '9') openers[n_openers++] = (struct opener){ key, atoi(text[1]) };
+        if (!strncmp(text[0], "Toggle ", 7) && strstr(text[0], "Group") && text[1][0] >= '0' && text[1][0] <= '9') openers[n_openers++] = (struct opener){ key, atoi(text[1]) };
+        if (!strcmp(text[0], "ToggleFeedbackOverlay") && n_overlay_names < 64) { overlay_names[n_overlay_names].hash = fnv1_lower(text[1]); snprintf(overlay_names[n_overlay_names++].name, 40, "%s", text[1]); }
     }
     free(d);
 }
@@ -239,6 +250,7 @@ static struct action {
     char name[64], game[100]; char route;      // its name after "Mac Key "; the game's name for it, or the control's
     uint32_t forms[MAX_FORMS]; int n_forms; uint8_t held;      // T: the screens it has keys on, by number
     uint32_t form, control, group; int opener; // P: the control's form, number and panel (group), and 1 + the action of the button that opens that panel; C: the city
+    int via;                                   // P: 1 + the action of the city's button that opens the control's screen, when it isn't the city's
     int8_t turn, tilt;                         // C: which way, as the camera's own turn takes them
     chord def[MAX_KEYS], now[MAX_KEYS], want[MAX_KEYS]; int n_def, n_now, n_want;      // its keys by default, in the game's table now, in the map
 } *actions; static size_t n_actions, cap_actions;
@@ -302,7 +314,12 @@ static void make_actions(void) {
             for (size_t j = 0; c && j < n_actions && !a->opener; j++) if (actions[j].route == 'P' && actions[j].form == a->form && c->form == a->form && actions[j].control == c->id && j != i) a->opener = (int)j + 1;
         }
     }
-    // Pressing controls has no default keys: building, roads, clear land and undo start unbound (decision 8)
+    static const struct { uint32_t form, by_form, by; } SCREENS[] = { { 28, CITY, 24 }, { 42, CITY, 86 } };     // the options (Save, Load), from the city's
+    for (size_t i = 0; i < n_actions; i++) for (size_t k = 0; k < sizeof SCREENS / sizeof *SCREENS; k++)         // options button; the advisors, from its Forum button
+        if (actions[i].route == 'P' && actions[i].form == SCREENS[k].form)
+            for (size_t j = 0; j < n_actions; j++) if (actions[j].route == 'P' && actions[j].form == SCREENS[k].by_form && actions[j].control == SCREENS[k].by) actions[i].via = (int)j + 1;
+    // Building, roads, clear land and undo have no default keys (decision 8). The overlay menu has O
+    for (size_t i = 0; i < n_actions; i++) if (actions[i].route == 'P' && actions[i].form == CITY && actions[i].control == 870) actions[i].def[0] = (chord){ 0x18, { 0 } }, actions[i].n_def = 1;
 }
 
 // ---- the game's live bindings
@@ -411,7 +428,8 @@ static const uint8_t DIK_OF_VK[256] = {        // Windows' virtual keys, as main
     [0x26] = 0xC8, [0x21] = 0xC9, [0x25] = 0xCB, [0x27] = 0xCD, [0x23] = 0xCF, [0x28] = 0xD0, [0x22] = 0xD1, [0x2D] = 0xD2, [0x2E] = 0xD3,
 };
 static int caught[256];                        // by virtual key: 1 + the action its key down was kept from the game for
-static struct { int action, opened; } queue[MAX_QUEUE]; static int n_queue;    // controls to press at the city's next input step; opened: its panel was opened for it
+struct queued { int action, opened, waits, last; uint32_t after; };       // a control to press from frame after on; the panels or screen opened for it so far,
+static struct queued queue[MAX_QUEUE]; static int n_queue;     // the frames waited for one to open, and 1 + the action last pressed to open one
 static struct hold { int action; double last, held, heading, down; } holds[MAX_HOLDS]; static int n_holds;
 
 static unsigned mask_of(const chord *c) {      // as a UIHotKey keeps its modifiers: 1 Shift, 2 Control, 4 Option
@@ -428,9 +446,12 @@ static int typing(uint32_t form) {             // the game's own test, before it
     uint32_t f = MEM32(form + FORM_FOCUS); return f && (port_call_this(MEM32(MEM32(f) + TAKES_KEYS_SLOT), f, 0, NULL) & 0xFF) != 0;
 }
 static int dispatched(const struct action *a) { return a->route == 'P' || a->route == 'C'; }
+static int on_screen(const struct action *a, uint32_t number) {     // a key for it works on this screen: its own, or the one its screen is opened from
+    return a->form == number || (a->via && actions[a->via - 1].form == number);
+}
 static int bound(uint32_t number, uint8_t dik, unsigned mask) {      // the dispatcher's action for this key on this screen, or -1
     for (size_t i = 0; i < n_actions; i++) {
-        const struct action *a = &actions[i]; if (!dispatched(a) || a->form != number) continue;
+        const struct action *a = &actions[i]; if (!dispatched(a) || !on_screen(a, number)) continue;
         for (int k = 0; k < a->n_want; k++) if (a->want[k].key == dik && mask_of(&a->want[k]) == mask) return (int)i;
     }
     return -1;
@@ -450,23 +471,49 @@ static int why_not(uint32_t form, uint32_t c) {        // what a player could cl
     if (derives(c, ".?AVUIButton@@") && !MEM8(c + BUTTON_ON)) return 'l';
     return derives(c, ".?AVUICheckBox@@") && MEM8(c + CHECKBOX_OFF) ? 'l' : 0;
 }
-static struct { int action; uint32_t frame, tool, type, panel; } pressed;      // TRACE=hotkeys: what a press changed, a little later
 static uint32_t build_tool(uint32_t *type) { uint32_t mgr = MEM32(MANAGER), t = mgr ? MEM32(mgr + MGR_TOOL) : 0; *type = t ? MEM32(t + TOOL_TYPE) : 0; return t; }
-static void queue_press(int ai, int opened) { if (n_queue < MAX_QUEUE) queue[n_queue].action = ai, queue[n_queue++].opened = opened; }
-static void press(int ai, int opened) {        // as a click's release on it (0x5989E0) does, with no pointer
-    const struct action *a = &actions[ai]; int trace = port_trace("hotkeys");
+struct seen { uint32_t front, tool, type, panel[3], overlay, shown; };    // TRACE=hotkeys: what the trace follows
+static void see(struct seen *s) {
+    uint32_t holder = MEM32(OVERLAYS), o = holder ? MEM32(holder) : 0;
+    *s = (struct seen){ front_form(), 0, 0, { MEM32(OPEN_PANEL), MEM32(OPEN_PANEL + 4), MEM32(OPEN_PANEL + 8) }, o ? MEM32(o + OVERLAY_NOW) : 0, o ? MEM8(o + OVERLAY_SHOWN) : 0 };
+    s->tool = build_tool(&s->type);
+}
+static struct { int action; uint32_t frame, radio; uint8_t selected; struct seen was; } pressed;   // what a press changed, a little later; a radio button and whether it was selected
+static void queue_press(struct queued q) { if (n_queue < MAX_QUEUE) queue[n_queue++] = q; }
+
+enum { MAX_OPENS = 3, MAX_WAITS = 15 };       // panels or screens opened for one press: a menu, its sub-menu, one to spare; frames to wait for one
+static void press(struct queued q) {           // as a click's release on it (0x5989E0) does, with no pointer
+    const struct action *a = &actions[q.action]; int trace = port_trace("hotkeys");
     uint32_t form = form_of(a->form), id = a->control, c = form ? port_call_this(CONTROL_OF, form, 1, &id) : 0;
+    struct queued again = q; again.after = port_frames + 1;
+    if (!form || front_form() != form) {       // its screen isn't in front: open it from the city, as a player would
+        const struct action *v = a->via ? &actions[a->via - 1] : NULL; uint32_t vform = v ? form_of(v->form) : 0;
+        if (q.last && q.last == a->via && q.waits < MAX_WAITS) { again.waits++; queue_press(again); return; }    // opened, but not in front yet
+        if (v && vform && front_form() == vform && q.opened < MAX_OPENS) {
+            if (trace) port_log("hotkeys: frame %u, %s's screen %u isn't in front: pressing %s (%s) to open it", port_frames, a->name, a->form, v->name, v->game);
+            press((struct queued){ a->via - 1, MAX_OPENS, 0, 0, 0 }); again.opened++, again.waits = 0, again.last = a->via; queue_press(again); return;
+        }
+        if (trace) port_log("hotkeys: frame %u, %s (%s): its screen %u isn't in front, so not pressed", port_frames, a->name, a->game, a->form); return;
+    }
     if (!c || MEM32(c + CTRL_ID) != id) { port_log("hotkeys: %s (%s): no such control in its form now", a->name, a->game); return; }
     int why = why_not(form, c);
-    if (why == 'h' && !opened && a->opener && front_form() == form && MEM8(c + CTRL_SHOWN) && !panel_shown(form, c)) {      // its panel is closed: open it first, as a player would
-        const struct action *o = &actions[a->opener - 1]; uint32_t oid = o->control, oc = port_call_this(CONTROL_OF, form, 1, &oid);
-        if (oc && MEM32(oc + CTRL_ID) == oid && !why_not(form, oc)) {
+    if (why == 'h' && a->opener && MEM8(c + CTRL_SHOWN) && !panel_shown(form, c)) {      // its panel is closed: open it first, as a player would
+        for (int oi = a->opener - 1, depth = 0; oi >= 0 && depth < MAX_OPENS; oi = actions[oi].opener - 1, depth++) {      // up the panels to the first whose button can be clicked
+            const struct action *o = &actions[oi]; uint32_t oid = o->control, oc = port_call_this(CONTROL_OF, form, 1, &oid);
+            if (!oc || MEM32(oc + CTRL_ID) != oid || !MEM8(oc + CTRL_SHOWN)) break;
+            if (!panel_shown(form, oc)) continue;  // its own panel is closed too: a sub-menu's button, its menu's first
+            if (why_not(form, oc)) break;
+            if (oi + 1 == q.last) {            // pressed already: wait for its panel, never press it twice
+                if (q.waits < MAX_WAITS) again.waits++, queue_press(again); else if (trace) port_log("hotkeys: frame %u, %s (%s): its panel didn't open, so not pressed", port_frames, a->name, a->game);
+                return;
+            }
+            if (q.opened >= MAX_OPENS) break;
             if (trace) port_log("hotkeys: frame %u, %s's panel %u is closed: pressing %s (%s) to open it", port_frames, a->name, a->group, o->name, o->game);
-            press(a->opener - 1, 1); queue_press(ai, 1); return;
+            press((struct queued){ oi, MAX_OPENS, 0, 0, 0 }); again.opened++, again.waits = 0, again.last = oi + 1; queue_press(again); return;
         }
     }
     if (why) { if (trace) port_log("hotkeys: frame %u, %s (%s) %s, so not pressed", port_frames, a->name, a->game, why == 'l' ? "is greyed out (locked, or nothing to do)" : "isn't shown"); return; }
-    if (trace) pressed.action = ai + 1, pressed.frame = port_frames, pressed.tool = build_tool(&pressed.type), pressed.panel = MEM32(OPEN_PANEL);
+    if (trace) pressed.action = q.action + 1, pressed.frame = port_frames, see(&pressed.was), pressed.radio = derives(c, ".?AVUIRadioButton@@") ? c : 0, pressed.selected = pressed.radio && MEM8(c + RADIO_SELECTED);
     call_cdecl(USED, 2, (uint32_t[]){ id, a->form });
     port_call_this(MEM32(MEM32(c) + CLICK_SLOT), c, 0, NULL);
     port_call_this(EVENT, c, 1, (uint32_t[]){ CLICKED });
@@ -478,7 +525,7 @@ static void press(int ai, int opened) {        // as a click's release on it (0x
 static void start(int ai, const char *by) {
     const struct action *a = &actions[ai];
     if (port_trace("hotkeys")) port_log("hotkeys: frame %u, %s: %s (%s)", port_frames, by, a->name, a->game);
-    if (a->route == 'P') { queue_press(ai, 0); return; }
+    if (a->route == 'P') { queue_press((struct queued){ ai, 0, 0, 0, port_frames }); return; }
     for (int i = 0; i < n_holds; i++) if (holds[i].action == ai) return;
     double h, d; port_camera_angles(&h, &d); if (n_holds < MAX_HOLDS) holds[n_holds++] = (struct hold){ ai, port_seconds(), 0, h, d };
 }
@@ -498,7 +545,7 @@ int port_hotkeys_key(int down, unsigned vk, int repeat) {     // from main.m's p
     if (caught[vk]) return 1;                  // held: the Mac repeats it
     if (repeat || on != 1 || !DIK_OF_VK[vk] || !pthread_main_np()) return 0;
     uint32_t front = front_form(), number = front ? MEM32(front + FORM_NUMBER) : 0;
-    if (number != CITY || typing(front)) return 0;
+    if (!front || typing(front)) return 0;
     int ai = bound(number, DIK_OF_VK[vk], held_mask()); if (ai < 0) return 0;
     char by[48], k[32]; chord c = { DIK_OF_VK[vk], { 0 } }; snprintf(by, sizeof by, "key %s", keys_text(&c, 1, k, sizeof k));
     caught[vk] = ai + 1; start(ai, by); return 1;
@@ -512,12 +559,15 @@ int port_hotkeys_do(const char *name, int down) {    // as the action's key woul
     if (!dispatched(a)) { if (down) port_log("hotkeys: do %s: the game's own table runs it, by its keys", a->name); return 0; }
     if (!down) { stop((int)(a - actions)); return 1; }
     uint32_t front = front_form(), number = front ? MEM32(front + FORM_NUMBER) : 0;
-    if (on != 1 || number != a->form || number != CITY || typing(front)) { port_log("hotkeys: do %s: not now (the map is off, its screen isn't in front, or a text field has the focus)", a->name); return 0; }
+    if (on != 1 || !front || !on_screen(a, number) || typing(front)) { port_log("hotkeys: do %s: not now (the map is off, its screen isn't in front, or a text field has the focus)", a->name); return 0; }
     start((int)(a - actions), "do"); return 1;
 }
+static void run_queue(void) {                 // the presses due; one may queue another, for a later frame
+    int n = n_queue; struct queued q[MAX_QUEUE]; memcpy(q, queue, sizeof queue); n_queue = 0;
+    for (int i = 0; i < n; i++) if (port_frames >= q[i].after) press(q[i]); else queue_press(q[i]);
+}
 void port_hotkeys_city(void) {                 // trackpad.c: the city's input step, before the game's own
-    int n = n_queue; struct { int action, opened; } q[MAX_QUEUE]; memcpy(q, queue, sizeof queue); n_queue = 0;      // a press may queue another, for the next step
-    for (int i = 0; i < n; i++) press(q[i].action, q[i].opened);
+    run_queue();
     double now = port_seconds();
     for (int i = 0; i < n_holds; i++) {
         struct hold *h = &holds[i]; const struct action *a = &actions[h->action];
@@ -528,18 +578,21 @@ void port_hotkeys_city(void) {                 // trackpad.c: the city's input s
 static void check_caught(void) {               // a dispatcher's key hides whatever else has it on its screen
     for (size_t i = 0; i < n_actions; i++) {
         const struct action *a = &actions[i]; if (!dispatched(a)) continue;
-        uint32_t form = form_of(a->form);
-        for (int k = 0; k < a->n_want; k++) {
-            const chord *c = &a->want[k]; char t[32]; keys_text(c, 1, t, sizeof t);
-            for (size_t j = i + 1; j < n_actions; j++) {
-                const struct action *b = &actions[j]; if (!dispatched(b) || b->form != a->form) continue;
-                for (int m = 0; m < b->n_want; m++) if (b->want[m].key == c->key && mask_of(&b->want[m]) == mask_of(c)) port_log("hotkeys: %s and %s both have %s on screen %u", a->name, b->name, t, a->form);
-            }
-            uint32_t layers = form ? MEM32(form + FORM_LAYERS) : 0, end = form ? MEM32(form + FORM_LAYERS + 4) : 0;
-            for (uint32_t l = layers; l && l < end; l += 16) for (uint32_t b = MEM32(l + 4); b < MEM32(l + 8); b += 4) {
-                uint32_t hk = MEM32(b); if (!MEM8(hk + HK_ON) || MEM32(hk + HK_KEY) != key_object(c->key) || MEM32(hk + HK_MASK) != mask_of(c)) continue;
-                const char *what = NULL; char cls[96]; for (size_t s = 0; s < n_slots && !what; s++) if (slots[s].hk == hk) what = actions[slots[s].action].name;
-                port_log("hotkeys: %s takes %s on screen %u from the game's %s", a->name, t, a->form, what ? what : class_of(MEM32(hk + HK_PRESS), cls, sizeof cls));
+        uint32_t screens[2] = { a->form, a->via ? actions[a->via - 1].form : 0 };   // its own screen, and the one it is opened from
+        for (int sc = 0; sc < 2; sc++) {
+            uint32_t number = screens[sc], form = number ? form_of(number) : 0; if (!number) continue;
+            for (int k = 0; k < a->n_want; k++) {
+                const chord *c = &a->want[k]; char t[32]; keys_text(c, 1, t, sizeof t);
+                for (size_t j = i + 1; j < n_actions; j++) {
+                    const struct action *b = &actions[j]; if (!dispatched(b) || !on_screen(b, number)) continue;
+                    for (int m = 0; m < b->n_want; m++) if (b->want[m].key == c->key && mask_of(&b->want[m]) == mask_of(c)) port_log("hotkeys: %s and %s both have %s on screen %u", a->name, b->name, t, number);
+                }
+                uint32_t layers = form ? MEM32(form + FORM_LAYERS) : 0, end = form ? MEM32(form + FORM_LAYERS + 4) : 0;
+                for (uint32_t l = layers; l && l < end; l += 16) for (uint32_t b = MEM32(l + 4); b < MEM32(l + 8); b += 4) {
+                    uint32_t hk = MEM32(b); if (!MEM8(hk + HK_ON) || MEM32(hk + HK_KEY) != key_object(c->key) || MEM32(hk + HK_MASK) != mask_of(c)) continue;
+                    const char *what = NULL; char cls[96]; for (size_t s = 0; s < n_slots && !what; s++) if (slots[s].hk == hk) what = actions[slots[s].action].name;
+                    port_log("hotkeys: %s takes %s on screen %u from the game's %s", a->name, t, number, what ? what : class_of(MEM32(hk + HK_PRESS), cls, sizeof cls));
+                }
             }
         }
     }
@@ -617,12 +670,16 @@ static void trace_frame(void) {
     static int was_speed = -1, was_paused = -1; int speed = city ? (int)MEM32(city + CITY_SPEED) : -1, paused = p2 ? MEM8(p2 + 0x11C) : -1;
     if (city && p2 && (speed != was_speed || paused != was_paused))
         was_speed = speed, was_paused = paused, port_log("hotkeys: frame %u, game speed %d (0 Slow, 1 Normal, 2 Fast)%s", port_frames, speed, paused ? ", paused" : "");
-    uint32_t type, tool = build_tool(&type), panel[3] = { MEM32(OPEN_PANEL), MEM32(OPEN_PANEL + 4), MEM32(OPEN_PANEL + 8) };
-    static uint32_t was_tool, was_type, was_panel[3];
-    if (tool != was_tool || type != was_type) was_tool = tool, was_type = type, port_log("hotkeys: frame %u, build tool %s, building type %08X", port_frames, tool ? class_of(tool, a, sizeof a) : "none", tool ? type : 0);
-    if (memcmp(panel, was_panel, sizeof panel)) memcpy(was_panel, panel, sizeof panel), port_log("hotkeys: frame %u, open panels %08X %08X %08X (build, overlay's, overlay menu)", port_frames, panel[0], panel[1], panel[2]);
+    struct seen now; see(&now); static struct seen was;
+    if (now.tool != was.tool || now.type != was.type) port_log("hotkeys: frame %u, build tool %s, building type %08X", port_frames, now.tool ? class_of(now.tool, a, sizeof a) : "none", now.tool ? now.type : 0);
+    if (memcmp(now.panel, was.panel, sizeof now.panel)) port_log("hotkeys: frame %u, open panels %08X %08X %08X (build, overlay's, overlay menu)", port_frames, now.panel[0], now.panel[1], now.panel[2]);
+    if (now.overlay != was.overlay || now.shown != was.shown) {
+        const char *name = now.overlay == 0x811C9DC5u ? "none" : NULL; for (int i = 0; i < n_overlay_names && !name; i++) if (overlay_names[i].hash == now.overlay) name = overlay_names[i].name;
+        port_log("hotkeys: frame %u, overlay %s%s", port_frames, name ? name : "(not named)", now.shown ? ", shown" : "");
+    }
+    was = now;
     if (pressed.action && port_frames - pressed.frame >= 20) {
-        if (tool == pressed.tool && type == pressed.type && panel[0] == pressed.panel) port_log("hotkeys: frame %u, %s (%s) changed neither the build tool nor the open panel", port_frames, actions[pressed.action - 1].name, actions[pressed.action - 1].game);
+        if (!memcmp(&now, &pressed.was, sizeof now) && !(pressed.radio && !pressed.selected && MEM8(pressed.radio + RADIO_SELECTED))) port_log("hotkeys: frame %u, %s (%s) changed nothing the trace follows: the screen in front, the build tool, the panels, the overlay, or a radio button selected", port_frames, actions[pressed.action - 1].name, actions[pressed.action - 1].game);
         pressed.action = 0;
     }
     uint32_t held = front ? MEM32(front + FORM_HELD) : 0;
@@ -639,6 +696,8 @@ void port_hotkeys_frame(void) {                // from main.m's pump, each frame
         if (port_trace("hotkeys")) trace_settings();
         if (on) use_map(); else port_log("hotkeys: the map is off (%s), the game's own keys as shipped", getenv("HOTKEYS") ? "HOTKEYS" : "Mac Keys 0");
     }
+    uint32_t front = on == 1 && n_queue ? front_form() : 0;
+    if (front && MEM32(front + FORM_NUMBER) != CITY) run_queue();      // with another screen in front, from here: the city's input step doesn't run
     if (port_trace("hotkeys")) trace_frame();
 }
 

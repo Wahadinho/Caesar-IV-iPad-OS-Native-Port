@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results").
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results").
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -128,7 +128,7 @@ Route: **T** the game's table, **P** pressing the game's control, **C** the game
 In the pump, before the game sees them:
 
 1. **A Command chord** goes to the menu bar, as today. A Game menu item with a Command shortcut queues its action just as a key would.
-2. **A key bound to a P, C or O action** on the screen in front is not passed to the game (since step 2, on the city's screen). The action is queued and runs at the city's next input step, on the game's thread. That step is the hook `port/trackpad.c` already has on `EEUIFMainGame`'s input read, where the trackpad moves the camera. A held action runs every frame until the key comes up.
+2. **A key bound to a P, C or O action** on the screen in front is not passed to the game (since step 2, on the city's screen; since step 4 on any screen). The action is queued and runs at the city's next input step, on the game's thread; with another screen in front, from the pump (step 4). That step is the hook `port/trackpad.c` already has on `EEUIFMainGame`'s input read, where the trackpad moves the camera. A held action runs every frame until the key comes up.
 3. **Everything else** passes to the game as today, where the rewritten table decides.
 
 While a text field has the focus, nothing is caught: every key goes to the game as typed.
@@ -167,7 +167,7 @@ While a text field has the focus, nothing is caught: every key goes to the game 
 - `do <action>`: runs an action through the dispatcher, as a key bound to it would (step 2).
 - `bind <action> = <keys>`: changes the test's map through the same code the Keys pane uses (step 1).
 - `keys`: a picture of the Keys pane, like `settings` (step 5).
-- `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera. Since step 1 it logs the bindings that fire, the screen in front, the controls pressed, and the game speed and pause; since step 2 also the keys the port catches, the controls it presses, and the degrees each held turn or tilt moved the view; since step 3 the build tool, building type and open panel, a building's state when pressed, and a press that changed neither the tool nor the panel.
+- `TRACE=hotkeys`: logs each key, the action found, its route, and what changed: the game speed, the screen in front, the build tool and building type, the open panel, the overlay, the camera. Since step 1 it logs the bindings that fire, the screen in front, the controls pressed, and the game speed and pause; since step 2 also the keys the port catches, the controls it presses, and the degrees each held turn or tilt moved the view; since step 3 the build tool, building type and open panel, a building's state when pressed, and a press that changed neither the tool nor the panel; since step 4 the overlay by its name, and a press that changed nothing it follows.
 
 Tests set `PORT_USER` and `FPS=60`, as other scripted runs do. Each test then has its own `CaesarIV.ini`, so your map, saves and window size are never touched.
 
@@ -290,7 +290,7 @@ Every step ends with its check run and a commit. As before, each step starts onl
 
 *Check:* a coverage run in a test city presses every build key in turn, with Esc between them. The log shows the build tool and building type each time, and names any key that did nothing. Locked buildings log "locked" and change nothing. A picture shows the building's outline under the pointer. Placing with a click after the key works and costs the same as through the menu.
 
-**Step 4. Overlays, advisors, reports, panels and saving (2 days).**
+**Step 4. Overlays, advisors, reports, panels and saving (2 days). Done 17 December 2026; see "Step 4 results".**
 
 *Check:* the same coverage run for these. The log shows the overlay, form or panel in front after each key, and Esc closes it as after a click. Quick save writes a save in the test's folder.
 
@@ -370,7 +370,7 @@ Read from the translated code (C) and seen in test runs (R). The addresses are t
 - **Speed**: the city's form+0x214 holds 0 Slow, 1 Normal, 2 Fast. Paused is the byte at `[[[0xD1B344]+0x34]+0x15C]+0x11C` (C; seen in step 1's runs, R).
 - **Build tool**: the manager+0x100 holds the current tool. For a building, the building's type is at tool+0x4C, the same value as its button's +0x1E8 (likely). Roads and other dragged tools keep it elsewhere; step 3 finds where. *Step 3: the tool and the type are as said here (R). Roads and the other dragged tools are told apart by the tool's class, not a type.*
 - **Open panel**: `0xD1B248` holds the open build panel, the overlay sub-panel and the overlay menu (likely). *Step 3: its first word is the open build panel, 0 when none is (R).*
-- **Overlay**: the object at `[[0xD23B84]]` holds the current overlay's name hash, the previous one, and whether it is shown (likely).
+- **Overlay**: the object at `[[0xD23B84]]` holds the current overlay's name hash, the previous one, and whether it is shown (likely). *Step 4: at +0, +4 and +8 (a byte). The hash is FNV-1 of the overlay's name in lower case, as the overlay buttons' events name it ("Water"); with no overlay it is the empty name's (R).*
 
 ### 5. The settings store (C, R)
 
@@ -644,7 +644,58 @@ INPUT="200 key 27; 500 key 27; 900 click 640 308; 1000 click 640 239; 1060 click
 ### What step 3 changes for the next steps
 
 - **Step 5's Keys pane** can show the buildings under their panels from the actions' groups, and mark the locked ones from their button's state.
-- **The two-step press** (the panel's button, then the control) will also serve the overlay menu's entries in step 4, if they turn out to have a panel of their own.
+- **The two-step press** (the panel's button, then the control) will also serve the overlay menu's entries in step 4, if they turn out to have a panel of their own. *Step 4: they do; see there.*
+
+## Step 4 results (17 December 2026)
+
+Keys can now show each overlay, open each advisor and the game's other screens, and save and load. The overlay menu has O by default (section 4); every other action of this step starts unbound. Sources as above: (C) the translated code and data, (R) the runs.
+
+### What it does
+
+- **Overlays** are route P actions: the overlay menu's button `11/870` (O), the ten overlay buttons `11/871` to `11/880`, and the 31 entries of their sub-menus (`11/1003` to `11/1032`, `11/1636`). The game's own Space still turns the last overlay off and on.
+  - In `dbuicontrolevents.dat` the menu's button opens its panel with "Toggle Show Overlay Group", and each overlay button with a sub-menu opens it with "Toggle Overlay Group" (C). The port reads these as it reads the build menus'. So an entry in a closed sub-menu opens the menu, then the sub-menu, a frame each, then is pressed.
+  - The port never presses the same button twice for one key, so it can't close a panel it has just opened. It waits up to 15 frames for a panel to open.
+  - `11/1244`, "Activate Overlay Menu", is never shown in the city; the overlay menu is `11/870`.
+- **Controls on another screen**, opened from the city. A key in the city can press a button of the options (form 28) or of the advisors (form 42). The port first presses the city's button for that screen, Options (`11/24`) or Forum (`11/86`), then the control once its screen is in front. The game opens these two screens from its code, not from its data, so these two links are written in `port/hotkeys.c`. The key works with that screen in front too.
+  - The advisors are radio buttons: `42/1` chief, `42/2` labour, `42/3` imperial, `42/4` ratings, `42/5` commerce, `42/6` health, `42/7` education, `42/8` entertainment, `42/9` religion, `42/10` finances, `42/11` legion, `42/12` population.
+  - The options: `28/7` Save…, `28/5` Load…, and the others, such as `28/0` Return to Game.
+- **The game's other screens** from the city: options `11/24`, message list `11/87`, help `11/889`, empire map `11/90`, the advisors `11/86`, province level `11/84`. Their own buttons are actions too, such as the empire map's `7/91` back to the city and the load screen's `4/2` Cancel.
+- **Keys are caught on any screen** where an action has them, not only on the city's, and still never while a text field has the focus. A press on another screen runs from the pump in `port/main.m`, on the game's thread: the city's input step runs only while the city is in front.
+- **The trace** logs the overlay by name ("overlay Water, shown"), with the names read from the overlay buttons' events and hashed as the game does. A press is logged as having "changed nothing the trace follows" when the screen in front, the build tool, the panels and the overlay are as before and, for a radio button, it was already selected.
+
+### The checks (R)
+
+In the saved city Caralis at 1280 × 800, as before. The test folders are `work/port/user-hk4-*` (ignored).
+
+| What | Result |
+|---|---|
+| Overlays | O opens and closes the overlay menu; closing it also turns the overlay off, which is what that button does. Then `do` for each of the 41 overlay buttons and entries, 40 frames apart. 33 overlays were shown, each logged by its name: Water, Desirability, Fire, Collapse, Problems, Health Risks, the entertainments, schools, health, the five gods, Taxes, Tax Collection, Storage, Security, Forum, Basilica, Happiness. The seven buttons with a sub-menu opened it. Normal logged "changed nothing", as no overlay was shown then. Eight times a closed menu or sub-menu was opened first. Space twice turned the last overlay off and on |
+| Advisors | `do 42/1` from the city opened the advisors' screen and chose the chief a frame later. `42/2` to `42/12` each chose its advisor; a picture shows the ratings. `42/1621` goes back to the city. In this save the advisors' screen opens on the ratings (a picture), so `42/4` pressed first logs "changed nothing", rightly F4, the game's own, opens the advisors as before |
+| Screens | The options, message list and help each come in front (forms 28, 29 and 27), and Esc closes them. The empire map (form 7): Esc there opens the options, `28/0` Return to Game goes back to the map, and `7/91` to the city. The advisors the same way. The game's own I (the briefing, form 19), L (message log) and U twice work as before |
+| Saving | F10 and Control-S, the game's own, each wrote a quick save into the test's `Saved Games`. `do 28/7` from the city opened the options, then the save screen (form 3) a frame later; Esc went back to the city. `do 28/5` opened the load screen (form 4), and its Cancel (`4/2`) went back to the city. F12 loaded the quick save |
+| Province level | `11/84` isn't shown in this scenario: "isn't shown, so not pressed" |
+| Esc, by mouse | The same screens opened by clicks. After Esc, the same screen was in front as after the keys: the city after the options, message list, help and save screen; the options after the overlay menu, the advisors and the empire map. Esc doesn't close the load screen, opened either way |
+| `HEAPCHECK=1`, both runs above | The same overlays, advisors, screens, two quick saves and the quick load. No use after free or double free, to the end of each run |
+| The THREADS=1 build, which `play.sh` runs | O opens the overlay menu, `11/1009` opens its sub-menu and shows Theater Access, `42/4` opens the advisors' screen, `28/7` opens the save screen, F10 quick saves |
+
+Seen along the way, the game's own behaviour, the same by mouse:
+- With the overlay menu open, Esc opens the options; the menu stays open.
+- Esc opens the options over the empire map and over the advisors, but a second Esc doesn't close them there: it runs the city's cancel instead (`EEUIEMGCancelUpdateState`). Return to Game does. The first coverage run got stuck there; the screens and saving were then run again with `28/0`.
+
+The commands, with the `do` lists written out by a script:
+
+```
+SIZE=1280x800 BEHIND=1 NO_DIALOGS=1 FPS=60 T=190 TRACE=hotkeys PORT_USER=work/port/user-hk4-d \
+INPUT="(the load); 2300 move 500 400; 2340 key 79; 2380 do 11/871; …; 2380+40n do 11/1636; key 32; key 32; key 79; …; do 42/1; …; do 42/12; do 42/1621; key 115; do 42/1621" port/run.sh
+SIZE=1280x800 BEHIND=1 NO_DIALOGS=1 FPS=60 T=130 TRACE=hotkeys PORT_USER=work/port/user-hk4-e \
+INPUT="(the load); 2300 move 500 400; 2340 do 11/24; 2400 key 27; …; key 121; key 83 control; do 28/7; key 27; do 28/5; do 4/2; …; key 123" port/run.sh
+```
+
+### What step 4 changes for the next steps
+
+- **Step 5's Keys pane** has its list: the build actions of step 3, the overlays, the advisors, the screens and the options' buttons above, and the game's own actions. The rest of the 880 controls (a market's goods, the soldiers' orders and the like) can stay out of the pane.
+- **Step 6's Game menu**: Save… and Load… are `28/7` and `28/5`, which open the options first; quick save and load are the game's own.
+- **Not tried**: AdminReport, PeopleReport and ResourcesReport. They are the game's own actions with no key, and need a building selected.
 
 ## Decisions
 
