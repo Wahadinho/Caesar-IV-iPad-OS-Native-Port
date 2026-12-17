@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results").
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results"). Step 5 the same day: the Keys pane, and the Settings window in toolbar panes ("Step 5 results").
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -230,7 +230,7 @@ All mapping is done in the Mac's own interface: this window and the menu bar. No
 - A search field. It matches an action's name or a key ("F" finds Tilt down; "Water" finds the overlay and the buildings).
 - A list grouped as in section 2, with the build menus opening to their buildings. Its columns are the action, a first key and a second key. The game's table has two keys for many actions (W and Up, P and Pause), so two seems the right number.
 - Clicking a key's cell records: it says "Type a key", and the next key, with its modifiers, is taken. Esc cancels. A small × in the cell clears it.
-- Changed rows are marked. Right-clicking a row offers "Reset to Default" and "Clear". **"Restore Defaults"** at the bottom resets all, after asking.
+- Changed rows are marked. Right-clicking a row offers "Reset to Default" and "Clear". **"Restore Defaults"** at the bottom resets all, after asking. *Step 5: an entry can't be removed from the game's store, so these write `Default`, read as no entry.*
 - Locked buildings show greyed with "locked in this scenario", and stay mappable.
 - Changes take effect at once, without a restart.
 
@@ -294,7 +294,7 @@ Every step ends with its check run and a commit. As before, each step starts onl
 
 *Check:* the same coverage run for these. The log shows the overlay, form or panel in front after each key, and Esc closes it as after a click. Quick save writes a save in the test's folder.
 
-**Step 5. The Keys pane, and the Settings window's move into panes (2 to 3 days).**
+**Step 5. The Keys pane, and the Settings window's move into panes (2 to 3 days). Done 17 December 2026; see "Step 5 results".**
 
 *Check:*
 - Pictures of each pane (`keys`).
@@ -696,6 +696,61 @@ INPUT="(the load); 2300 move 500 400; 2340 do 11/24; 2400 key 27; …; key 121; 
 - **Step 5's Keys pane** has its list: the build actions of step 3, the overlays, the advisors, the screens and the options' buttons above, and the game's own actions. The rest of the 880 controls (a market's goods, the soldiers' orders and the like) can stay out of the pane.
 - **Step 6's Game menu**: Save… and Load… are `28/7` and `28/5`, which open the options first; quick save and load are the game's own.
 - **Not tried**: AdminReport, PeopleReport and ResourcesReport. They are the game's own actions with no key, and need a building selected.
+
+## Step 5 results (17 December 2026)
+
+The Settings window (Command-comma) now has toolbar panes, **General** and **Keys**. General holds the options it had, unchanged. Keys lists the actions and records a new key when you type it. The window's code moved from `port/main.m` into `port/settings.m`; the list and its changes are in `port/hotkeys.c`. Sources as above: (C) the translated code and data, (R) the runs.
+
+### What it does
+
+- **The window** switches panes from its toolbar and takes each pane's size. `main.m` keeps the menu actions and the pump; the size menu's items are shared with View > Game Size as before.
+- **The list** has 241 actions in the groups of section 2: Game speed, Camera, Build tools, Build menus, Overlays, Advisors and reports, Panels and windows, Saving, Selection and soldiers, Editing, Pictures, Mac window. A last group holds the game's own actions on its other screens and in the scenario editor, and any other control given a key in `CaesarIV.ini`. Each build menu opens to its buildings, each overlay button to its sub-menu.
+  - **Names.** The game's controls are named by the game's own text, from its language file: the control's own text, or else the first line of its tooltip. So "Well", "Water", "Slow speed", "Pause" (the speed panel's button). The game's table, the camera and the Mac window have no such text, so their names are written in `port/hotkeys.c` ("Pause and resume", "Turn left (held)", "Full screen").
+  - **Locked buildings** are greyed, with "locked in this scenario". The pane asks the same building rule that the button's own refresh asks (`0x72DB10`, C), which changes nothing; the button's own state is set only when its panel opens. In Caralis, 21 buildings, the same as step 3 found.
+  - **Changed rows** have a dot.
+- **Search** matches a name, or the whole name of a key: "F" finds Tilt down, not Fast speed. A group whose name matches shows whole. "water" shows the Water build menu with its seven buildings, and the Water overlay.
+- **Recording.** Clicking a key's cell shows "Type a key…". The next key is taken with Control, Shift or Option. A modifier pressed and let go alone is taken as itself ("Right Control"). Esc cancels. A Command chord is refused, with a line saying why, and so is a key the game has no name for. The × clears the cell. The pump in `main.m` hands the window's keys to the recorder before AppKit, so a key typed there never reaches the game or a menu. Keys typed into the window's questions go to the questions.
+- **Conflicts.** Two actions that can act on the same screen can't share a key. The game's own actions have their forms; a control, its form, plus the city for the options' and advisors' buttons. The pane asks in a sheet: Take It takes the key from the other action, which keeps its other key; Cancel changes nothing.
+- **Right-click** on a row offers Reset to Default and Clear. **Restore Defaults…** asks in a sheet, then resets every action.
+- **Use hotkeys** writes `Mac Keys`. Unchecked, the game's table goes back to its keys as shipped at once, and the port catches nothing. The pane still shows the map, and changes made then wait for the box to be checked. `HOTKEYS` still overrules it for a run, and the pane says so.
+- **Every change takes effect at once**, through the same code as `bind`.
+- **Route O**: "Full screen" and "Trackpad controls on and off" run their menu items. Both start unbound.
+
+### `Default` instead of removing entries
+
+The plan said Restore Defaults removes every `Mac Key` entry. The game's settings store has no way to remove one: no erase was found in its code (C). It writes all its entries back at each save, so a line removed from the file would come back. Reset and Restore Defaults therefore write `Default`, which the port reads as no entry. The action gets its default keys, and a later change to the defaults reaches it too. After Restore Defaults, lines such as `Mac Key ZoomIn` = `Default` stay in the file.
+
+### The checks (R)
+
+In the saved city Caralis at 1280 × 800, as before. The test folders are `work/port/user-hk5-*` (ignored). The scripts go through the pane's own code, beneath AppKit:
+
+- `typekey <action> <1 or 2> <Mac key code> [control shift option command]` clicks the key's cell, then hands the recorder a key event as the pump does; `typekey <action> <1 or 2> mod <code>` presses and lets go a modifier alone.
+- `record <action> <1 or 2> <key> [take or keep]` names the key and answers the question.
+- `restore`, `usekeys 0` or `1`, `resetkey <action>` and `clearkey <action> <1 or 2>` call what the button, the box and the row's menu call.
+- `keys [text]` writes a picture of the Keys pane to `work/port/keys.png`, searching for the text.
+
+| What | Result |
+|---|---|
+| Pictures | Both panes with their toolbar, in the Mac's dark appearance: `settings`, `keys`, `keys water`, `keys pause`, `keys well` |
+| A recorded key works at once | J (key code 38) typed as Pause and resume's second key: the game's table had it at once, and J paused and resumed. V typed for the well: V chose it, "can be built" |
+| A conflict | J typed for Zoom in: "J is already the key of “Pause and resume”", asked. Cancel kept it. Take It moved it: Pause and resume kept P, Zoom in got ] and J. P for Zoom in asked too. [ for Zoom in, taken from Zoom out |
+| Refused | Command-K: "Command chords belong to the menu bar". Esc: "Not changed" |
+| Modifiers | Right Control alone for "Free a drag's shape"; Control-Shift-K; Option-X |
+| Reset, Clear, Use hotkeys | Reset to Default on Zoom in; Clear on a picture's second key. Unchecked, V and K went to the game (nothing caught); checked again, V chose the well. With `Mac Keys` 0 from the start, a key recorded for the well was written and shown, and V acted only once the box was checked |
+| Restore Defaults | 9 actions back to their defaults; the list showed none changed, and every `Mac Key` entry read `Default`. After a restart, J and V did nothing and P paused |
+| The game's own settings save, then a restart | The options' Game Settings (`28/9`), Bloom ticked, OK. The game rewrote `CaesarIV.ini` (Bloom, its size, the last game) and kept all ten `Mac Key` entries as they were. After a restart, J zoomed in, V chose the well, K pressed Pause |
+| Your own `CaesarIV.ini` | The same checksum before and after the test runs (last written 15 December) |
+| `HEAPCHECK=1`, without the trace | All of the above in one run: no use after free or double free, to the end of the run |
+| The THREADS=1 build, which `play.sh` runs | J recorded and pausing, V the well, Restore Defaults |
+
+Seen along the way: the game's OK also wrote its own resolution list's choice, 3456 × 2234. `SIZE=1280x800` isn't one of the screen's sizes, so the list had marked its last one. A test matter only: the player's sizes are the screen's.
+
+**Not checked:** the window opened by hand. Clicks on a key's cell, the two sheets, the right-click menu and typing in the search field were not driven: the scripts reach the code beneath them, not AppKit's side. To try it: `port/play.sh`, Command-comma, Keys.
+
+### What step 5 changes for the next steps
+
+- **Step 6's Game menu** can show each item's first key from the same rows the pane uses, and follow a change at once, since every change goes through `bind`.
+- **Step 7's Trackpad pane** is a third toolbar item in `port/settings.m`.
 
 ## Decisions
 

@@ -62,6 +62,25 @@ int port_hotkeys_key(int down, unsigned vk, int repeat);            // main.m's 
 int port_hotkeys_do(const char *action, int down);                  // INPUT's "do": an action as its key would run it
 void port_hotkeys_let_go(void);                                      // main.m: the app went to the background; held turns stop
 void port_hotkeys_city(void);                                        // trackpad.c: the city's input step, where pressed controls and held turns run
+// The Keys pane (settings.m), through hotkeys.c, on the game's thread (AppKit's)
+struct port_key_row { int action, depth, children, n_keys, changed, locked; char title[96], name[64], keys[2][48]; };   // action -1: a group's title
+int port_hotkeys_pane(struct port_key_row *rows, int max);          // the list, in order; a menu's own follow it at depth 1
+int port_hotkeys_ready(void), port_hotkeys_enabled(void), port_hotkeys_find(const char *action);
+void port_hotkeys_enable(int on), port_hotkeys_reset(int action); int port_hotkeys_restore_all(void);
+int port_hotkeys_record(int action, int slot, const char *key, int answer, char *who, size_t n);   // 1 done, 2 another action has it, 0 refused
+const char *port_hotkeys_name_key(unsigned vk, int control, int shift, int option, char *out, size_t n);
+const char *port_hotkeys_name_modifier(unsigned dik, char *out, size_t n);
+void port_mac_action(const char *name);                             // main.m: FullScreen, TrackpadControls, as their menu items
+// The Settings window (settings.m) and what it asks main.m and screen.m
+int port_trackpad_on(void), port_battery30_on(void), port_full_screen_state(int *can); unsigned port_vk_of(unsigned keycode);   // main.m
+int port_screen_sizes(int (*out)[2], int max); void port_best_size(int *w, int *h); int port_game_setting(const char *name, int *v); int port_set_game_setting(const char *name, int v);
+void port_game_size_now(int *w, int *h), port_game_size_default(int *w, int *h);                                                // screen.m
+void port_settings_pane(const char *name), port_settings_state(void), port_choose_size(int w, int h); int port_settings_think_rate_at(int i);
+#ifdef __OBJC__
+@class NSEvent, NSWindow, NSMenu, NSMenuItem;
+int port_settings_key_event(NSEvent *e); NSWindow *port_settings_window(void); NSMenu *port_settings_size_menu(id target); NSMenuItem *port_fill_sizes(NSMenu *m, id target, SEL action);
+void port_settings_show(id target), port_settings_picture(id target, const char *pane, const char *search), port_settings_script(id target, const char *word, const char *rest), port_settings_log_sizes(id target);
+#endif
 int port_camera_turn(double degrees, double tilt); void port_camera_angles(double *heading, double *down);     // trackpad.c: the game's camera
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock
 void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void), port_animtables_init(void), port_animtables_report(const char *when), port_count_frame(void);
