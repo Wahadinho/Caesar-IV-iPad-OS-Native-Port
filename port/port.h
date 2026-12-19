@@ -63,13 +63,16 @@ int port_hotkeys_do(const char *action, int down);                  // INPUT's "
 void port_hotkeys_let_go(void);                                      // main.m: the app went to the background; held turns stop
 void port_hotkeys_city(void);                                        // trackpad.c: the city's input step, where pressed controls and held turns run
 // The Keys pane (settings.m), through hotkeys.c, on the game's thread (AppKit's)
-struct port_key_row { int action, depth, children, n_keys, changed, locked; char title[96], name[64], keys[2][48]; };   // action -1: a group's title
+struct port_key_row { int action, depth, children, n_keys, changed, locked, menu; char title[96], name[64], keys[3][48]; };   // action -1: a group's title; menu: in the Game menu, its shortcut there is the third key
 int port_hotkeys_pane(struct port_key_row *rows, int max);          // the list, in order; a menu's own follow it at depth 1
 int port_hotkeys_ready(void), port_hotkeys_enabled(void), port_hotkeys_find(const char *action);
 void port_hotkeys_enable(int on), port_hotkeys_reset(int action); int port_hotkeys_restore_all(void);
 int port_hotkeys_record(int action, int slot, const char *key, int answer, char *who, size_t n);   // 1 done, 2 another action has it, 0 refused
 const char *port_hotkeys_name_key(unsigned vk, int control, int shift, int option, char *out, size_t n);
 const char *port_hotkeys_name_modifier(unsigned dik, char *out, size_t n);
+// The Game menu (gamemenu.m), through hotkeys.c, on the game's thread
+struct port_menu_state { int can, on; unsigned short key; unsigned mods; };     // it can run now; ticked (pause: the game is paused); the character of the key to show, its modifiers: 1 Shift, 2 Control, 4 Option, 8 Command
+int port_hotkeys_menu(const char *action, struct port_menu_state *st), port_hotkeys_menu_run(const char *action); const char *port_hotkeys_menu_match(unsigned key, unsigned mods);
 void port_mac_action(const char *name);                             // main.m: FullScreen, TrackpadControls, as their menu items
 // The Settings window (settings.m) and what it asks main.m and screen.m
 int port_trackpad_on(void), port_battery30_on(void), port_full_screen_state(int *can); unsigned port_vk_of(unsigned keycode);   // main.m
@@ -78,6 +81,7 @@ void port_game_size_now(int *w, int *h), port_game_size_default(int *w, int *h);
 void port_settings_pane(const char *name), port_settings_state(void), port_choose_size(int w, int h); int port_settings_think_rate_at(int i);
 #ifdef __OBJC__
 @class NSEvent, NSWindow, NSMenu, NSMenuItem;
+NSMenu *port_game_menu(void); void port_game_menu_log(void), port_game_menu_pick(const char *action);                        // gamemenu.m
 int port_settings_key_event(NSEvent *e); NSWindow *port_settings_window(void); NSMenu *port_settings_size_menu(id target); NSMenuItem *port_fill_sizes(NSMenu *m, id target, SEL action);
 void port_settings_show(id target), port_settings_picture(id target, const char *pane, const char *search), port_settings_script(id target, const char *word, const char *rest), port_settings_log_sizes(id target);
 #endif

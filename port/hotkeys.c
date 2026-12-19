@@ -8,6 +8,8 @@
 // button pressed first (read from dbuicontrolevents.dat), then its own at the next input step. Step 4: the overlays (the
 // menu on O), the advisors, the game's other screens and the options' Save and Load; a control on the options or the
 // advisors gets the city's button for that screen pressed first. Presses with another screen in front run from the pump.
+// Step 6: the Game menu (gamemenu.m) runs nine of the actions, whether or not they have a key, and shows their keys. Its
+// Command shortcuts are lines of their own, "Mac Menu <action>" = "Command-S", since an action's two keys may both be taken.
 // TRACE=hotkeys also names each of the game's bindings that fires, each control pressed, and what the dispatcher does.
 #include <ctype.h>
 #include <math.h>
@@ -19,6 +21,7 @@ enum {                                         // the game's own
     HOTKEY_CHECK_SLOT = 0x99DE64, HOTKEY_CHECK = 0x5AAF40,    // UIHotKey: slot 2 of its table, "the key is down as bound" (ecx = the hotkey)
     HK_KEY = 0x08, HK_MODS = 0x0C,                            // in a UIHotKey: the key, up to three modifier keys,
     HK_FIRE = 0x18, HK_PRESS = 0x1C, HK_RELEASE = 0x20, HK_HOLD = 0x24, HK_ARG = 0x28,   // what it does and when,
+    ACT_SLOT = 0x24,                                          // what it does: an object, whose slot 9 (argument, hotkey) does it
     HK_MASK = 0x2C, HK_ON = 0x34,                             // the modifiers as a mask (1 Shift, 2 Control, 4 Alt), on or off
     SET_KEY = 0x5AB200, SET_MOD = 0x5AAEE0,                   // a UIHotKey's key (DirectInput code); its modifier (code, slot 0 to 2). Both count its keys again
     FACTORY = 0x846AA0,                                       // an action's name -> its four objects (press, hold, release, fire), as the table's loader makes them
@@ -284,6 +287,7 @@ static struct action {
     chord ship[MAX_KEYS]; int n_ship;          // T: its keys in the game's table as shipped
     int8_t turn, tilt;                         // C: which way, as the camera's own turn takes them
     chord def[MAX_KEYS], now[MAX_KEYS], want[MAX_KEYS]; int n_def, n_now, n_want;      // its keys by default, in the game's table now, in the map
+    int in_menu; chord menu, menu_def;         // an item of the Game menu; its shortcut there, with Command (a key of 0: none), and the one by default
 } *actions; static size_t n_actions, cap_actions;
 static struct slot { int action; uint32_t form, hk; } *slots; static size_t n_slots, cap_slots;   // the live bindings of each action on each screen, in order
 static struct screen { uint32_t number; uint8_t on; } screens[64]; static int n_screens;          // whether a form's layer 0 was on when the map was first applied
@@ -299,6 +303,8 @@ static int chords_of(const char *name, uint32_t form, chord *out) {    // the ta
     int n = 0; for (size_t i = 0; i < n_records; i++) if (records[i].form == form && !strcmp(records[i].name, name) && n < MAX_KEYS) out[n++] = records[i].c;
     return n;
 }
+static const struct { const char *name; chord shortcut; } MENU[] = {     // the Game menu's actions, with their Command shortcuts by default
+    { "PauseGame" }, { "11/402" }, { "11/401" }, { "11/403" }, { "QuickSave", { 0x1F } }, { "QuickLoad" }, { "28/7", { 0x1F, { 0xE1 } } }, { "28/5", { 0x18 } }, { "11/538" } };
 static void make_actions(void) {
     for (size_t i = 0; i < n_records; i++) {
         if (records[i].action >= 0) continue;
@@ -357,6 +363,7 @@ static void make_actions(void) {
             for (size_t j = 0; j < n_actions; j++) if (actions[j].route == 'P' && actions[j].form == SCREENS[k].by_form && actions[j].control == SCREENS[k].by) actions[i].via = (int)j + 1;
     // Building, roads, clear land and undo have no default keys (decision 8). The overlay menu has O
     for (size_t i = 0; i < n_actions; i++) if (actions[i].route == 'P' && actions[i].form == CITY && actions[i].control == 870) actions[i].def[0] = (chord){ 0x18, { 0 } }, actions[i].n_def = 1;
+    for (size_t i = 0; i < n_actions; i++) for (size_t m = 0; m < sizeof MENU / sizeof *MENU; m++) if (!strcmp(actions[i].name, MENU[m].name)) actions[i].in_menu = 1, actions[i].menu = actions[i].menu_def = MENU[m].shortcut;
 }
 
 // ---- the game's live bindings
@@ -518,9 +525,24 @@ static void see(struct seen *s) {
 static struct { int action; uint32_t frame, radio; uint8_t selected; struct seen was; } pressed;   // what a press changed, a little later; a radio button and whether it was selected
 static void queue_press(struct queued q) { if (n_queue < MAX_QUEUE) queue[n_queue++] = q; }
 
+static void fired(uint32_t hk, const char *by) {    // TRACE=hotkeys: a binding of the game's table, and what it does
+    char k[32], m[3][32], a[4][96]; const char *mods[3];
+    for (int i = 0; i < 3; i++) mods[i] = MEM32(hk + HK_MODS + 4 * i) ? key_name(MEM32(hk + HK_MODS + 4 * i), m[i], sizeof m[i]) : NULL;
+    port_log("hotkeys: frame %u, %s%s%s%s%s%s%s%s (mask %u): press %s, hold %s, release %s, fire %s, argument %08X", port_frames, by,
+             mods[0] ? mods[0] : "", mods[0] ? "-" : "", mods[1] ? mods[1] : "", mods[1] ? "-" : "", mods[2] ? mods[2] : "", mods[2] ? "-" : "",
+             key_name(MEM32(hk + HK_KEY), k, sizeof k), MEM32(hk + HK_MASK),
+             class_of(MEM32(hk + HK_PRESS), a[0], sizeof a[0]), class_of(MEM32(hk + HK_HOLD), a[1], sizeof a[1]),
+             class_of(MEM32(hk + HK_RELEASE), a[2], sizeof a[2]), class_of(MEM32(hk + HK_FIRE), a[3], sizeof a[3]), MEM32(hk + HK_ARG));
+}
+static uint32_t binding_of(int ai, uint32_t number) { for (size_t s = 0; s < n_slots; s++) if (slots[s].action == ai && slots[s].form == number) return slots[s].hk; return 0; }
+static void run_binding(int ai) {              // an action of the game's own table, from the Game menu: what its binding does when its key is pressed (0x5AAF40), key or no key
+    uint32_t front = front_form(), hk = front && !typing(front) ? binding_of(ai, MEM32(front + FORM_NUMBER)) : 0, what = hk ? MEM32(hk + HK_PRESS) : 0;
+    if (port_trace("hotkeys")) { if (what) fired(hk, "the Game menu, as "); else port_log("hotkeys: frame %u, %s: its screen isn't in front, so not run", port_frames, actions[ai].name); }
+    if (what) port_call_this(MEM32(MEM32(what) + ACT_SLOT), what, 2, (uint32_t[]){ MEM32(hk + HK_ARG), hk });
+}
 enum { MAX_OPENS = 3, MAX_WAITS = 15 };       // panels or screens opened for one press: a menu, its sub-menu, one to spare; frames to wait for one
 static void press(struct queued q) {           // as a click's release on it (0x5989E0) does, with no pointer
-    const struct action *a = &actions[q.action]; int trace = port_trace("hotkeys");
+    const struct action *a = &actions[q.action]; int trace = port_trace("hotkeys"); if (a->route == 'T') { run_binding(q.action); return; }
     uint32_t form = form_of(a->form), id = a->control, c = form ? port_call_this(CONTROL_OF, form, 1, &id) : 0;
     struct queued again = q; again.after = port_frames + 1;
     if (!form || front_form() != form) {       // its screen isn't in front: open it from the city, as a player would
@@ -562,7 +584,7 @@ static void press(struct queued q) {           // as a click's release on it (0x
 static void start(int ai, const char *by) {
     const struct action *a = &actions[ai];
     if (port_trace("hotkeys")) port_log("hotkeys: frame %u, %s: %s (%s)", port_frames, by, a->name, a->game);
-    if (a->route == 'P') { queue_press((struct queued){ ai, 0, 0, 0, port_frames }); return; }
+    if (a->route == 'P' || a->route == 'T') { queue_press((struct queued){ ai, 0, 0, 0, port_frames }); return; }
     if (a->route == 'O') { port_mac_action(a->name); return; }
     for (int i = 0; i < n_holds; i++) if (holds[i].action == ai) return;
     double h, d; port_camera_angles(&h, &d); if (n_holds < MAX_HOLDS) holds[n_holds++] = (struct hold){ ai, port_seconds(), 0, h, d };
@@ -641,8 +663,22 @@ static int map_on(void) {
     const char *e = getenv("HOTKEYS"); if (e) return atoi(e) != 0;
     char v[16]; return !port_store_text("Mac Keys", v, sizeof v) || atoi(v) != 0;
 }
+static const char *menu_text(const chord *c, char *buf, size_t n) {     // "Command-Shift-S", or nothing
+    char t[64]; buf[0] = 0; if (c->key) snprintf(buf, n, "Command-%s", keys_text(c, 1, t, sizeof t)); return buf;
+}
+static int parse_menu(const char *s, chord *out) {      // one chord with Command, or nothing; 0 if not understood
+    char t[100]; snprintf(t, sizeof t, "%s", s); memset(out, 0, sizeof *out); if (!t[strspn(t, " ")]) return 1;
+    char *c = strcasestr(t, "Command-"); if (!c) return 0; memmove(c, c + 8, strlen(c + 8) + 1);
+    chord k[MAX_KEYS]; if (parse_keys(t, k) != 1) return 0; *out = k[0]; return 1;
+}
+static void read_menu(struct action *a) {      // its Command shortcut in the Game menu, the same way
+    char line[100], v[300]; if (!a->in_menu) return;
+    snprintf(line, sizeof line, "Mac Menu %s", a->name); a->menu = a->menu_def; chord c;
+    if (!port_store_text(line, v, sizeof v) || !strcasecmp(v, "Default")) return;
+    if (parse_menu(v, &c)) a->menu = c; else port_log("hotkeys: CaesarIV.ini \"%s\" = \"%s\" not understood, its default kept", line, v);
+}
 static void read_map(struct action *a) {       // its keys from CaesarIV.ini, or its defaults
-    char line[100], v[300]; snprintf(line, sizeof line, "Mac Key %s", a->name);
+    read_menu(a); char line[100], v[300]; snprintf(line, sizeof line, "Mac Key %s", a->name);
     memcpy(a->want, a->def, sizeof a->def); a->n_want = a->n_def;
     if (!port_store_text(line, v, sizeof v) || !strcasecmp(v, "Default")) return;     // "Default": as with no line, which the game's store can't remove
     chord k[MAX_KEYS]; int n = parse_keys(v, k);
@@ -744,7 +780,8 @@ static void row(struct port_key_row *r, int ai, int depth) {
     const struct action *a = &actions[ai]; char t[96]; memset(r, 0, sizeof *r);
     r->action = ai, r->depth = depth; snprintf(r->title, sizeof r->title, "%s", title_of(a, t, sizeof t)); snprintf(r->name, sizeof r->name, "%s", a->name);
     for (int k = 0; k < 2 && k < a->n_want; k++) keys_text(&a->want[k], 1, r->keys[k], sizeof r->keys[k]);
-    r->n_keys = a->n_want; r->changed = !same(a->want, a->n_want, a->def, a->n_def); r->locked = locked(a);
+    r->menu = a->in_menu; if (a->in_menu) menu_text(&a->menu, r->keys[2], sizeof r->keys[2]);
+    r->n_keys = a->n_want; r->changed = !same(a->want, a->n_want, a->def, a->n_def) || memcmp(&a->menu, &a->menu_def, sizeof a->menu); r->locked = locked(a);
     for (size_t i = 0; i < n_actions; i++) if (child_of(&actions[i], ai)) r->children++;
 }
 int port_hotkeys_pane(struct port_key_row *out, int max) {      // the rows: a group's title (action -1), its actions, each menu's own under it (depth 1)
@@ -781,12 +818,45 @@ static int shares_screen(const struct action *a, const struct action *b) {     /
 static int write_keys(int ai, const chord *k, int n) {          // into CaesarIV.ini and the game, as bind does
     char text[100]; keys_text(k, n, text, sizeof text); return port_hotkeys_bind(actions[ai].name, text);
 }
-// A key recorded for an action's first (0) or second (1) key; "" clears it. answer: -1 ask, 0 cancel, 1 take it from the
+static uint16_t char_of(uint8_t dik) {         // the character a Mac menu shows for a key, or 0 if it has none (the keypad, Pause, a modifier)
+    static const struct { uint8_t dik; uint16_t c; } NAMED[] = { { 0x01, 0x1B }, { 0x0E, 8 }, { 0x0F, 9 }, { 0x1C, 13 }, { 0x39, ' ' }, { 0x57, 0xF70E }, { 0x58, 0xF70F },
+        { 0xC7, 0xF729 }, { 0xC8, 0xF700 }, { 0xC9, 0xF72C }, { 0xCB, 0xF702 }, { 0xCD, 0xF703 }, { 0xCF, 0xF72B }, { 0xD0, 0xF701 }, { 0xD1, 0xF72D }, { 0xD3, 0xF728 } };
+    const char *n = DIK_NAME[dik]; if (n && !n[1]) return (uint16_t)tolower((unsigned char)n[0]);
+    if (dik >= 0x3B && dik <= 0x44) return (uint16_t)(0xF704 + dik - 0x3B);      // F1 to F10
+    for (size_t i = 0; i < sizeof NAMED / sizeof *NAMED; i++) if (NAMED[i].dik == dik) return NAMED[i].c;
+    return 0;
+}
+static int the_macs(const chord *c) {          // a Command chord the Mac or the port's other menus use
+    static const struct { uint8_t dik, mask; } TAKEN[] = { { 0x33, 0 }, { 0x10, 0 }, { 0x10, 2 }, { 0x23, 0 }, { 0x23, 4 }, { 0x32, 0 }, { 0x0F, 0 }, { 0x0F, 1 }, { 0x39, 0 }, { 0x39, 4 },
+        { 0x29, 0 }, { 0x29, 1 }, { 0x04, 1 }, { 0x05, 1 }, { 0x06, 1 }, { 0x04, 3 }, { 0x05, 3 }, { 0x01, 4 }, { 0x21, 2 } };     // , Q H M Tab Space ` 3 4 5 Escape F
+    for (size_t i = 0; i < sizeof TAKEN / sizeof *TAKEN; i++) if (TAKEN[i].dik == c->key && TAKEN[i].mask == mask_of(c)) return 1;
+    return 0;
+}
+static int write_menu(int ai, const chord *c) {
+    struct action *a = &actions[ai]; char line[100], t[64]; snprintf(line, sizeof line, "Mac Menu %s", a->name); store_set_text(line, menu_text(c, t, sizeof t)); a->menu = *c;
+    port_log("hotkeys: %s's shortcut in the Game menu = %s, written to CaesarIV.ini", a->name, t[0] ? t : "none"); return 1;
+}
+static int record_menu(int ai, const char *key, int answer, char *who, size_t n) {      // as port_hotkeys_record, for the Game menu's shortcut
+    const struct action *a = &actions[ai]; chord c;
+    if (!a->in_menu) { if (who) snprintf(who, n, "only the Game menu's items have shortcuts"); return 0; }
+    if (!parse_menu(key, &c)) { if (who) snprintf(who, n, "\"%s\" isn't a key with Command", key); return 0; }
+    if (c.key && !char_of(c.key)) { if (who) snprintf(who, n, "a menu can't have %s", key); return 0; }
+    if (c.key && the_macs(&c)) { if (who) snprintf(who, n, "%s belongs to the Mac or to another menu", key); return 0; }
+    for (size_t j = 0; c.key && j < n_actions; j++) {
+        struct action *b = &actions[j]; if ((int)j == ai || !b->in_menu || memcmp(&b->menu, &c, sizeof c)) continue;
+        char t[96]; if (who) snprintf(who, n, "%s", title_of(b, t, sizeof t));
+        if (answer <= 0) { port_log("hotkeys: Keys pane: %s for %s: %s has it, %s", key, a->name, b->name, answer ? "asking" : "cancelled"); return 2; }
+        write_menu((int)j, &(chord){ 0 });
+    }
+    return write_menu(ai, &c);
+}
+// A key recorded for an action's first (0) or second (1) key, or for its shortcut in the Game menu (2, "Command-S"); "" clears it. answer: -1 ask, 0 cancel, 1 take it from the
 // action that has it. Returns 1 done; 2 another action on the same screen has it (who names it, nothing changed); 0 refused (who says why).
 int port_hotkeys_record(int ai, int slot, const char *key, int answer, char *who, size_t n) {
     if (who && n) *who = 0;
-    if (ai < 0 || (size_t)ai >= n_actions || slot < 0 || slot > 1) { if (who) snprintf(who, n, "no such action"); return 0; }
+    if (ai < 0 || (size_t)ai >= n_actions || slot < 0 || slot > 2) { if (who) snprintf(who, n, "no such action"); return 0; }
     if (!port_hotkeys_ready()) { if (who) snprintf(who, n, "the game's keys aren't loaded yet"); return 0; }
+    if (slot == 2) return record_menu(ai, key, answer, who, n);
     struct action *a = &actions[ai]; chord k[MAX_KEYS], c; int nk = a->n_want; memcpy(k, a->want, sizeof k);
     if (!*key) {                               // cleared
         if (slot >= nk) return 1;
@@ -810,9 +880,11 @@ int port_hotkeys_record(int ai, int slot, const char *key, int answer, char *who
 }
 static int reset(int ai, int say) {            // "Default" in CaesarIV.ini, since the game's store can't drop a line; its defaults at once
     struct action *a = &actions[ai]; char line[100], v[300]; snprintf(line, sizeof line, "Mac Key %s", a->name);
-    int had = port_store_text(line, v, sizeof v) && strcasecmp(v, "Default"); if (!had) return 0;
-    store_set_text(line, "Default"); memcpy(a->want, a->def, sizeof a->def); a->n_want = a->n_def;
-    if (on == 1) apply(ai);
+    int had = port_store_text(line, v, sizeof v) && strcasecmp(v, "Default");
+    if (had) { store_set_text(line, "Default"); memcpy(a->want, a->def, sizeof a->def); a->n_want = a->n_def; if (on == 1) apply(ai); }
+    snprintf(line, sizeof line, "Mac Menu %s", a->name);
+    if (a->in_menu && port_store_text(line, v, sizeof v) && strcasecmp(v, "Default")) had = 1, store_set_text(line, "Default"), a->menu = a->menu_def;
+    if (!had) return 0;
     if (say) port_log("hotkeys: Keys pane: %s reset to its defaults", a->name);
     return 1;
 }
@@ -843,6 +915,37 @@ const char *port_hotkeys_name_modifier(unsigned dik, char *out, size_t n) {   //
     if (dik > 255 || !DIK_NAME[dik]) return NULL; snprintf(out, n, "%s", DIK_NAME[dik]); return out;
 }
 
+// ---- the Game menu (gamemenu.m). Its items run the same actions as the keys do, also with the map off
+static int can_run(int ai) {                   // now, as a key or a click could
+    const struct action *a = &actions[ai]; uint32_t front = front_form(), number = front ? MEM32(front + FORM_NUMBER) : 0;
+    if (!front || typing(front)) return 0;
+    if (a->route == 'T') return binding_of(ai, number) != 0;
+    if (a->route != 'P' || !on_screen(a, number)) return 0;
+    if (a->form != number) a = &actions[a->via - 1];     // on the options: the city's button for them
+    uint32_t id = a->control, c = port_call_this(CONTROL_OF, front, 1, &id);
+    return c && MEM32(c + CTRL_ID) == id && !why_not(front, c);
+}
+int port_hotkeys_menu(const char *name, struct port_menu_state *st) {      // how its item is now; 0 if the game's keys aren't loaded yet
+    memset(st, 0, sizeof *st); int ai = action_named(name); if (!port_hotkeys_ready() || ai < 0) return 0;
+    const struct action *a = &actions[ai]; st->can = can_run(ai);
+    uint32_t mgr = MEM32(MANAGER), city = mgr ? MEM32(mgr + MGR_CITY) : 0, root = MEM32(PAUSE_CHAIN), p1 = root ? MEM32(root + 0x34) : 0, p2 = p1 ? MEM32(p1 + 0x15C) : 0;
+    int speed = a->form != CITY ? -1 : a->control == 402 ? 0 : a->control == 401 ? 1 : a->control == 403 ? 2 : -1;
+    st->on = !strcmp(a->name, "PauseGame") ? p2 && MEM8(p2 + 0x11C) : speed >= 0 && city && p2 && (int)MEM32(city + CITY_SPEED) == speed;
+    const chord *c = a->menu.key ? &a->menu : on == 1 ? (a->n_want ? &a->want[0] : NULL) : a->route == 'T' && a->n_now ? &a->now[0] : NULL;     // with the map off, the game's keys as shipped
+    if (c && char_of(c->key)) st->key = char_of(c->key), st->mods = mask_of(c) | (a->menu.key ? 8u : 0);
+    return 1;
+}
+int port_hotkeys_menu_run(const char *name) {
+    int ai = action_named(name); if (!pthread_main_np() || !port_hotkeys_ready() || ai < 0) return 0;
+    const struct action *a = &actions[ai];
+    if (!can_run(ai)) { if (port_trace("hotkeys")) port_log("hotkeys: frame %u, Game menu: %s (%s): not now", port_frames, a->name, a->game); return 0; }
+    start(ai, "Game menu"); return 1;
+}
+const char *port_hotkeys_menu_match(unsigned key, unsigned mods) {      // the item whose Command shortcut this is (its character; 1 Shift, 2 Control, 4 Option), or NULL
+    for (size_t i = 0; i < n_actions && port_hotkeys_ready(); i++) if (actions[i].in_menu && actions[i].menu.key && char_of(actions[i].menu.key) == key && mask_of(&actions[i].menu) == mods) return actions[i].name;
+    return NULL;
+}
+
 // ---- TRACE=hotkeys: each binding that fires, each change of the form in front, each control pressed
 static void check(void) {                      // the game's own check, on the same stack frame; then say what fired
     uint32_t hk = g_ecx;
@@ -850,14 +953,7 @@ static void check(void) {                      // the game's own check, on the s
     if (!(g_eax & 0xFF)) return;
     static uint32_t last, last_frame;          // a key held down fires each frame: say it once
     int again = hk == last && port_frames - last_frame <= 2; last = hk, last_frame = port_frames;
-    if (again) return;
-    char k[32], m[3][32], a[4][96]; const char *mods[3];
-    for (int i = 0; i < 3; i++) mods[i] = MEM32(hk + HK_MODS + 4 * i) ? key_name(MEM32(hk + HK_MODS + 4 * i), m[i], sizeof m[i]) : NULL;
-    port_log("hotkeys: frame %u, %s%s%s%s%s%s%s (mask %u): press %s, hold %s, release %s, fire %s, argument %08X", port_frames,
-             mods[0] ? mods[0] : "", mods[0] ? "-" : "", mods[1] ? mods[1] : "", mods[1] ? "-" : "", mods[2] ? mods[2] : "", mods[2] ? "-" : "",
-             key_name(MEM32(hk + HK_KEY), k, sizeof k), MEM32(hk + HK_MASK),
-             class_of(MEM32(hk + HK_PRESS), a[0], sizeof a[0]), class_of(MEM32(hk + HK_HOLD), a[1], sizeof a[1]),
-             class_of(MEM32(hk + HK_RELEASE), a[2], sizeof a[2]), class_of(MEM32(hk + HK_FIRE), a[3], sizeof a[3]), MEM32(hk + HK_ARG));
+    if (!again) fired(hk, "");
 }
 static void trace_settings(void) {
     char v[200];
@@ -904,7 +1000,7 @@ void port_hotkeys_frame(void) {                // from main.m's pump, each frame
         if (on) use_map(); else { for (size_t i = 0; i < n_actions; i++) read_map(&actions[i]);      // for the Keys pane, which shows the map while it is off
             port_log("hotkeys: the map is off (%s), the game's own keys as shipped", getenv("HOTKEYS") ? "HOTKEYS" : "Mac Keys 0"); }
     }
-    uint32_t front = on == 1 && n_queue ? front_form() : 0;
+    uint32_t front = on >= 0 && n_queue ? front_form() : 0;
     if (front && MEM32(front + FORM_NUMBER) != CITY) run_queue();      // with another screen in front, from here: the city's input step doesn't run
     if (port_trace("hotkeys")) trace_frame();
 }

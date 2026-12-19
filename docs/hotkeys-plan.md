@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results"). Step 5 the same day: the Keys pane, and the Settings window in toolbar panes ("Step 5 results").
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results"). Step 5 the same day: the Keys pane, and the Settings window in toolbar panes ("Step 5 results"). Step 6 on 19 December: the Game menu ("Step 6 results").
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -303,7 +303,7 @@ Every step ends with its check run and a commit. As before, each step starts onl
 - The map survives a restart and a save of the game's own settings.
 - Your own `CaesarIV.ini` is the same before and after the test runs.
 
-**Step 6. The Game menu (1 day).**
+**Step 6. The Game menu (1 day). Done 19 December 2026; see "Step 6 results".**
 
 *Check:* each item does what its key does, with the same log line. The menu shows the keys from the map and follows a remap at once. The tick follows the speed, whether changed by key, menu or click. Command-S quick saves into the test's folder. Items are greyed out on the empire map and with a dialog open. Typing a letter in the Settings window's search field sets off nothing.
 
@@ -752,6 +752,67 @@ Seen along the way: the game's OK also wrote its own resolution list's choice, 3
 - **Step 6's Game menu** can show each item's first key from the same rows the pane uses, and follow a change at once, since every change goes through `bind`.
 - **Step 7's Trackpad pane** is a third toolbar item in `port/settings.m`.
 
+## Step 6 results (19 December 2026)
+
+The menu bar now has a **Game** menu between the app's menu and View: Pause, Slow, Normal, Fast, Quick Save, Quick Load, Save…, Load…, Undo. Its code is `port/gamemenu.m`; what its items do, and their state, comes from `port/hotkeys.c`. Sources as above: (C) the translated code and data, (R) the runs.
+
+### What it does
+
+- **Each item runs its action from the list**, also when the action has no key and when "Use hotkeys" is off.
+  - The speeds, Save…, Load… and Undo press the game's own buttons, as their keys do (route P).
+  - Pause, Quick Save and Quick Load belong to the game's own table, which runs an action only when its key arrives (C, R). The menu runs the same object that the key's binding runs (its press action, called as `0x5AAF40` calls it), at the city's input step, where the presses run too.
+- **State**, read each time the menu opens:
+  - Pause reads Resume while the game is paused. The tick is on the speed in use, and stays there while paused.
+  - An item is grey when a key or click couldn't do it now: outside the city, with a message or another screen in front, while a text field has the focus, or when its button can't be clicked. So Undo is grey until there is something to undo. Save… and Load… also work on the options' screen.
+  - With the panels hidden (U), the speeds, Save…, Load… and Undo are grey, since their buttons are hidden too.
+- **Keys shown**: the item's Command shortcut if it has one, or else its action's first key from the map. With "Use hotkeys" off, the game's keys as shipped.
+- **Only the Command shortcuts are the menu's own keys.** AppKit takes any key that an item shows, so the items have theirs only while the menu is open. Held down, a shortcut acts once.
+- **Command shortcuts by default**: Command-S Quick Save, Command-Shift-S Save…, Command-O Load…. Undo has none yet: section 4 proposed Command-Z, but you left Undo unbound (decision 8), so that is still yours to settle.
+- **They are set in the Keys pane**, in a new last column, "Game menu", which only these nine actions have. Elsewhere a Command chord is still refused, and this column refuses a key without Command. It also refuses the chords of the Mac and of the port's other menus (section 4's list, and Control-Command-Q and Command-Option-Escape). A chord that another item has is asked about, as keys are. Reset, Clear, Restore Defaults and the dot for a changed row cover the shortcut too.
+- **Stored** in `CaesarIV.ini` as lines of their own: `Mac Menu QuickSave` = `Command-S`, empty for none, `Default` as for keys. They aren't in the `Mac Key` lines because an action's two keys may both be taken, as Quick Save's are (Control-S and F10).
+- **By letter, not by place**: a Command shortcut goes by the letter in the Mac's keyboard layout, as in other Mac apps. The other keys stay by their place on the keyboard.
+
+### The checks (R)
+
+In the saved city Caralis at 1280 × 800, as before. The test folders are `work/port/user-hk6-*` (ignored). The Command chords went through the pump and AppKit's own menu matching, as a typed one does. `pick` chooses an item through AppKit, unless it is grey.
+
+| What | Result |
+|---|---|
+| Each item | Pause and Resume, Slow, Normal, Fast, Quick Save, Quick Load, Save…, Load… and Undo each did what its key does. Pause gives the same trace line as P (`press EEUIEMGPauseGame`), the speeds the same speed line. Quick Load loaded the quick save and the menu worked in the loaded city |
+| Command-S, Command-Shift-S, Command-O | A quick save in the test's `Saved Games`; the save screen; the load screen |
+| The tick | Follows the menu, a key (B, Slow) and a click on Normal |
+| Keys shown | `bind PauseGame = J`: the menu shows J at once. Quick Save shows its shortcut, or Control-S once the shortcut is cleared |
+| Grey | All nine on the main menu, the empire map, the save and load screens, the chat, and with the game's own message in front (Quick Load without a quick save). On the options all but Save… and Load…. Command-S on the empire map: "not now" |
+| Undo | Grey; a well placed: not grey; Undo chosen: grey again. The same with Command-Z set |
+| A plain key isn't the menu's | J and B, shown by Pause and Slow, asked of AppKit's menu matching: no. The first version failed this |
+| Recording | Command-K for Quick Save works at once, and Command-S then does nothing. Command-K for Load… asks; cancelled and taken. Command-Q refused, Command-B refused as Slow's key, J refused as a shortcut, Command-T refused for Turn left |
+| "Use hotkeys" off | The menu shows P for Pause and no key for the speeds; Pause and Slow still work from it |
+| After a restart | The menu shows J, Command-L and Command-Z as set before, and Command-L opens the load screen. Restore Defaults brings back P, Command-S, Command-Shift-S and Command-O |
+| `HEAPCHECK=1`, without the trace | All of the main run, with the quick load: no use after free or double free, to the end |
+| The THREADS=1 build, which `play.sh` runs | Pause, Fast, Command-S, Undo, Quick Load, Command-O |
+| Your own `CaesarIV.ini` | The same checksum before and after the last runs, and not written since your own game |
+
+**Not checked:** the menu opened with the mouse, so how it looks; a shortcut held down; and typing in the search field of the open Settings window. `keyeq` asks AppKit the question such a key would raise.
+
+The main run, with the load as before:
+
+```
+SIZE=1280x800 BEHIND=1 NO_DIALOGS=1 FPS=60 T=170 TRACE=hotkeys PORT_USER=work/port/user-hk6-a \
+INPUT="(the load); 1200 menu; 1220 pick PauseGame; 1250 menu; …; 1500 key 83 command; 1560 key 83 command shift; …; 2165 keyeq 74; 2170 record QuickSave 3 Command-K; …; 2380 usekeys 0; …; 2610 pick QuickLoad; 2900 menu" port/run.sh
+```
+
+### Scripted input added (`port/main.m`)
+
+- `key <vk> command` (with `shift`, `control`, `option`): a Command chord, for the menus.
+- `menu` logs the Game menu as it would open now: titles, the tick, what is grey, the keys shown.
+- `pick <action>` chooses an item, such as `pick 11/402` for Slow.
+- `keyeq <vk>` says whether a plain key would set off a menu item.
+- `record` and `typekey` take 3 for the Game menu's shortcut.
+
+### What step 6 changes for the next steps
+
+- **Step 8, by hand**: open the menu with the mouse, in a window and in full screen.
+
 ## Decisions
 
 Taken by you on 14 December 2026:
@@ -775,6 +836,6 @@ Taken by you on 17 December 2026, after step 4:
 
 9. **The overlay menu keeps O**, as section 4 proposed.
 
-Still to settle: the Game menu's Command shortcuts as proposed in section 4.
+Still to settle: whether the Game menu's Undo gets Command-Z. The other shortcuts are as section 4 proposed, and each can be changed in the Keys pane.
 
 Chosen here unless you say otherwise: keys are stored by position, not by the letter printed on them; two keys per action; the scenario editor gets no new actions; extra mouse buttons and game controllers aren't in this plan.

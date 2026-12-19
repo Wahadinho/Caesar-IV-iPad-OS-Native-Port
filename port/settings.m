@@ -84,7 +84,7 @@ static BOOL matches(int r, NSString *q) {
     if (!q.length) return YES;
     NSStringCompareOptions o = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch;
     if ([str(rows[r].title) rangeOfString:q options:o].location != NSNotFound) return YES;
-    for (int k = 0; k < 2; k++) if (rows[r].keys[k][0] && [str(rows[r].keys[k]) compare:q options:o] == NSOrderedSame) return YES;     // a key's name, whole: "F" finds F, not Fast
+    for (int k = 0; k < 3; k++) if (rows[r].keys[k][0] && [str(rows[r].keys[k]) compare:q options:o] == NSOrderedSame) return YES;     // a key's name, whole: "F" finds F, not Fast
     return NO;
 }
 static void build_tree(void) {                 // the rows as groups, actions and a menu's own, less those the search leaves out
@@ -140,21 +140,22 @@ static KeysController *controller;
         NSTextField *f = [NSTextField labelWithString:r->changed ? [@"• " stringByAppendingString:t] : t]; f.lineBreakMode = NSLineBreakByTruncatingTail;
         f.textColor = r->locked ? NSColor.secondaryLabelColor : NSColor.labelColor; f.toolTip = r->changed ? @"Changed from its default" : nil; return f;
     }
-    int slot = col == v.tableColumns[1] ? 0 : 1, recording = rec_action == r->action && rec_slot == slot;
+    int slot = col == v.tableColumns[1] ? 0 : col == v.tableColumns[2] ? 1 : 2; if (slot == 2 && !r->menu) return nil;      // only the Game menu's items have a shortcut there
+    int recording = rec_action == r->action && rec_slot == slot;
     NSString *k = recording ? @"Type a key…" : r->keys[slot][0] ? str(r->keys[slot]) : @"—";
     NSButton *b = [NSButton buttonWithTitle:k target:self action:@selector(record:)]; b.bezelStyle = NSBezelStyleRecessed; b.showsBorderOnlyWhileMouseInside = !recording;
-    b.tag = r->action * 2 + slot; [b setButtonType:NSButtonTypePushOnPushOff]; b.state = recording ? NSControlStateValueOn : NSControlStateValueOff;
-    b.toolTip = @"Click, then type the key. Esc cancels.";
+    b.tag = r->action * 3 + slot; [b setButtonType:NSButtonTypePushOnPushOff]; b.state = recording ? NSControlStateValueOn : NSControlStateValueOff;
+    b.toolTip = slot == 2 ? @"The Game menu's shortcut. Click, then type a key with Command. Esc cancels." : @"Click, then type the key. Esc cancels.";
     NSButton *x = [NSButton buttonWithTitle:@"×" target:self action:@selector(clear:)]; x.bordered = NO; x.tag = b.tag; x.hidden = !r->keys[slot][0] || recording; x.toolTip = @"No key";
     NSStackView *s = [NSStackView stackViewWithViews:@[b, x]]; s.spacing = 2; return s;
 }
 - (void)record:(NSButton *)b {
-    int action = (int)b.tag / 2, slot = (int)b.tag % 2;
+    int action = (int)b.tag / 3, slot = (int)b.tag % 3;
     if (rec_action == action && rec_slot == slot) { rec_action = -1; say(nil); refresh(); return; }
     if (!port_hotkeys_ready()) { say(@"The game's keys aren't loaded yet."); refresh(); return; }
-    rec_action = action, rec_slot = slot, rec_modifier = rec_other = 0; say(@"Type the key, with Control, Shift or Option if you like. Esc cancels."); refresh();
+    rec_action = action, rec_slot = slot, rec_modifier = rec_other = 0; say(slot == 2 ? @"Type the key with Command. Esc cancels." : @"Type the key, with Control, Shift or Option if you like. Esc cancels."); refresh();
 }
-- (void)clear:(NSButton *)b { char who[200]; rec_action = -1; port_hotkeys_record((int)b.tag / 2, (int)b.tag % 2, "", 0, who, sizeof who); say(nil); refresh(); }
+- (void)clear:(NSButton *)b { char who[200]; rec_action = -1; port_hotkeys_record((int)b.tag / 3, (int)b.tag % 3, "", 0, who, sizeof who); say(nil); refresh(); }
 - (void)controlTextDidChange:(NSNotification *)n { refresh(); }
 - (void)useKeys:(NSButton *)b { port_hotkeys_enable(b.state == NSControlStateValueOn); refresh(); }
 - (void)menuNeedsUpdate:(NSMenu *)m {          // right-click on a row
@@ -164,7 +165,7 @@ static KeysController *controller;
     [m addItemWithTitle:@"Clear" action:@selector(clearRow:) keyEquivalent:@""].target = self; m.itemArray.lastObject.tag = rows[it.row].action;
 }
 - (void)resetRow:(NSMenuItem *)i { port_hotkeys_reset((int)i.tag); refresh(); }
-- (void)clearRow:(NSMenuItem *)i { char who[200]; port_hotkeys_record((int)i.tag, 1, "", 0, who, sizeof who); port_hotkeys_record((int)i.tag, 0, "", 0, who, sizeof who); refresh(); }
+- (void)clearRow:(NSMenuItem *)i { char who[200]; for (int r = 0; r < n_rows; r++) if (rows[r].action == i.tag && rows[r].menu) { port_hotkeys_record((int)i.tag, 2, "", 0, who, sizeof who); break; } port_hotkeys_record((int)i.tag, 1, "", 0, who, sizeof who); port_hotkeys_record((int)i.tag, 0, "", 0, who, sizeof who); refresh(); }
 - (void)restoreAll:(id)s {
     NSAlert *a = [NSAlert new]; a.messageText = @"Restore every key to its default?"; a.informativeText = @"Every action gets its default keys back, and the keys you changed are forgotten.";
     [a addButtonWithTitle:@"Restore Defaults"]; [a addButtonWithTitle:@"Cancel"];
@@ -178,16 +179,16 @@ static NSView *make_keys(void) {
     NSStackView *top = [NSStackView stackViewWithViews:@[use_box, [NSView new], search]]; top.distribution = NSStackViewDistributionFill;
     list = [NSOutlineView new]; list.dataSource = controller; list.delegate = controller; list.headerView = [NSTableHeaderView new];
     list.rowSizeStyle = NSTableViewRowSizeStyleDefault; list.style = NSTableViewStyleFullWidth; list.usesAlternatingRowBackgroundColors = YES; list.floatsGroupRows = NO;
-    NSString *titles[3] = { @"Action", @"Key", @"Second key" }; CGFloat widths[3] = { 330, 150, 150 };
-    for (int i = 0; i < 3; i++) { NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier:titles[i]]; c.title = titles[i]; c.width = widths[i]; [list addTableColumn:c]; }
+    NSString *titles[4] = { @"Action", @"Key", @"Second key", @"Game menu" }; CGFloat widths[4] = { 300, 125, 125, 200 };
+    for (int i = 0; i < 4; i++) { NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier:titles[i]]; c.title = titles[i]; c.width = widths[i]; [list addTableColumn:c]; }
     list.outlineTableColumn = list.tableColumns[0];
     list.menu = [NSMenu new]; list.menu.delegate = controller;
     NSScrollView *scroll = [NSScrollView new]; scroll.documentView = list; scroll.hasVerticalScroller = YES; scroll.borderType = NSBezelBorder;
-    [scroll.widthAnchor constraintEqualToConstant:660].active = YES; [scroll.heightAnchor constraintEqualToConstant:420].active = YES;
+    [scroll.widthAnchor constraintEqualToConstant:780].active = YES; [scroll.heightAnchor constraintEqualToConstant:420].active = YES;
     status = note(@"", 520); status.textColor = NSColor.labelColor;
     NSButton *restore = [NSButton buttonWithTitle:@"Restore Defaults…" target:controller action:@selector(restoreAll:)];
     NSStackView *bottom = [NSStackView stackViewWithViews:@[status, [NSView new], restore]];
-    NSTextField *help = note(@"Click a key to record a new one: type it, with Control, Shift or Option if you like; a modifier pressed and let go alone is taken as it is. Esc cancels. Command chords belong to the menu bar. Right-click a row to reset or clear it. Keys are kept by their place on the keyboard, and kept in the game's settings.", 640);
+    NSTextField *help = note(@"Click a key to record a new one: type it, with Control, Shift or Option if you like; a modifier pressed and let go alone is taken as it is. Esc cancels. The Game menu's items can also have a shortcut with Command, in the last column. Right-click a row to reset or clear it. Keys are kept by their place on the keyboard, and kept in the game's settings.", 760);
     NSStackView *all = [NSStackView stackViewWithViews:@[top, use_note, scroll, help, bottom]];
     all.orientation = NSUserInterfaceLayoutOrientationVertical; all.alignment = NSLayoutAttributeLeading; all.spacing = 8; all.edgeInsets = NSEdgeInsetsMake(16, 20, 16, 20);
     for (NSView *v in @[top, bottom]) [v.widthAnchor constraintEqualToAnchor:scroll.widthAnchor].active = YES;
@@ -197,14 +198,16 @@ static NSView *make_keys(void) {
 // it, asked (answer -1, a sheet) or answered (0 keep, 1 take, from a script). The recorder and INPUT's "record" both end here.
 static int recorded(int action, int slot, NSString *key, int command, int answer) {
     rec_action = -1; char who[200] = "";
-    if (command) { say(@"Command chords belong to the menu bar, so they can't be keys here."); refresh(); return 0; }
+    if (command && slot != 2) { say(@"Command chords belong to the menu bar, so they can't be keys here. The Game menu's items take one in the last column."); refresh(); return 0; }
+    if (!command && slot == 2 && key) { say(@"A shortcut in the Game menu needs Command."); refresh(); return 0; }
+    if (command && key) key = [@"Command-" stringByAppendingString:key];
     if (!key) { say(@"The game has no such key."); refresh(); return 0; }
     int r = port_hotkeys_record(action, slot, key.UTF8String, answer, who, sizeof who);
     if (r == 0) say([NSString stringWithFormat:@"Not changed: %s.", who]);
     else if (r == 1) say(nil);
     else if (answer < 0 && settings.visible) {
         NSAlert *a = [NSAlert new]; a.messageText = [NSString stringWithFormat:@"%@ is already the key of “%s”.", key, who];
-        a.informativeText = @"An action on the same screen can have each key only once. Take the key from it? It then has one key fewer."; [a addButtonWithTitle:@"Take It"]; [a addButtonWithTitle:@"Cancel"];
+        a.informativeText = slot == 2 ? @"Each shortcut can belong to one item of the Game menu. Take it from that one? It then has none." : @"An action on the same screen can have each key only once. Take the key from it? It then has one key fewer."; [a addButtonWithTitle:@"Take It"]; [a addButtonWithTitle:@"Cancel"];
         [a beginSheetModalForWindow:settings completionHandler:^(NSModalResponse m) { char w[200]; port_hotkeys_record(action, slot, key.UTF8String, m == NSAlertFirstButtonReturn, w, sizeof w); refresh(); }];
     } else if (answer < 0) say([NSString stringWithFormat:@"%@ is already the key of “%s”: would ask whether to take it.", key, who]);
     refresh(); return r;
@@ -216,7 +219,11 @@ int port_settings_key_event(NSEvent *e) {      // main.m's pump, for the Setting
     if (e.type == NSEventTypeKeyDown) {
         rec_other = 1; if (e.isARepeat) return 1;
         if (e.keyCode == 53 && !(f & (NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagCommand))) { rec_action = -1; say(@"Not changed."); refresh(); return 1; }
-        char name[48]; const char *k = port_hotkeys_name_key(port_vk_of(e.keyCode), ctrl, shift, opt, name, sizeof name);
+        unsigned vk = port_vk_of(e.keyCode);
+        if (f & NSEventModifierFlagCommand) {  // a menu's shortcut goes by the letter in the Mac's layout, not by the key's place
+            NSString *c = [e charactersByApplyingModifiers:NSEventModifierFlagCommand].uppercaseString; unichar u = c.length == 1 ? [c characterAtIndex:0] : 0; if ((u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9')) vk = u;
+        }
+        char name[48]; const char *k = port_hotkeys_name_key(vk, ctrl, shift, opt, name, sizeof name);
         recorded(rec_action, rec_slot, k ? str(k) : nil, (f & NSEventModifierFlagCommand) != 0, -1); return 1;
     }
     if (e.type == NSEventTypeKeyUp) return 1;
@@ -299,7 +306,7 @@ void port_settings_picture(id target, const char *which, const char *search_for)
     }
     if (search_for) { search.stringValue = @""; refresh(); }
 }
-// "record PauseGame 1 K take": the action, its first (1) or second (2) key, the key as named in CaesarIV.ini ("Control-S",
+// "record PauseGame 1 K take": the action, its first (1) or second (2) key or its Game menu shortcut (3), the key as named in CaesarIV.ini ("Control-S",
 // "Left Control", "Command-K" for a Command chord), and the answer if another action has it (take or keep; none: as if asked).
 // "restore" is Restore Defaults, answered yes; "usekeys 0" the box; "resetkey PauseGame" and "clearkey PauseGame 1" the row's menu.
 void port_settings_script(id target, const char *word, const char *rest) {

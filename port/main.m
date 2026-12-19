@@ -304,7 +304,7 @@ static void scrolled(int begins, int fingers, int option, double dx, double dy) 
     if (fingers && trackpad()) { port_slide(begins, option, dx, dy, stage.frame.size.height); return; }
     static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
 }
-// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk [control] [shift] [option]; frame hold vk; frame release vk; frame do action (as its key would run it); frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window); frame bind PauseGame = K, Pause (as the Keys pane will)", in game pixels (< in a text is backspace). They are posted as Mac events
+// tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk [control] [shift] [option] [command]; frame menu; frame pick action (the Game menu); frame hold vk; frame release vk; frame do action (as its key would run it); frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window); frame bind PauseGame = K, Pause (as the Keys pane will)", in game pixels (< in a text is backspace). They are posted as Mac events
 // and take the same way as the user's, which are ignored meanwhile; the time stamp tells them apart. "trackpad" is the menu's command. "slide dx dy", "glide dx dy" (after a slide), "pinch ratio", "twist degrees" and "wheel notches" act where the
 // pointer is, over 20 frames; AppKit has no way to make such events, so these start one step later.
 extern uint32_t port_frames; enum { SCRIPTED = 4242 }; static NSEventModifierFlags held;
@@ -323,9 +323,14 @@ static void scripted(const char *s) {
     if (up || !s[at] || sscanf(s + at, " %u %15[^ ;]%n", &f, w, &n) < 2 || port_frames < f) return;
     if (!strcmp(w, "key")) {
         int used = 0; sscanf(s + at + n, "%d%n", &x, &used); key_mods = 0;
-        for (const char *p = s + at + n + used; *p && *p != ';'; p++) if (p[-1] == ' ') key_mods |= !strncmp(p, "control", 7) ? NSEventModifierFlagControl : !strncmp(p, "shift", 5) ? NSEventModifierFlagShift : !strncmp(p, "option", 6) ? NSEventModifierFlagOption : 0;
+        for (const char *p = s + at + n + used; *p && *p != ';'; p++) if (p[-1] == ' ') key_mods |= !strncmp(p, "control", 7) ? NSEventModifierFlagControl : !strncmp(p, "shift", 5) ? NSEventModifierFlagShift : !strncmp(p, "option", 6) ? NSEventModifierFlagOption : !strncmp(p, "command", 7) ? NSEventModifierFlagCommand : 0;
+        if (key_mods & NSEventModifierFlagCommand) {      // a Command chord is AppKit's, for the menus: down and up at once
+            unsigned short c = 0; while (c < 127 && VK[c] != x) c++; NSString *t = x < 128 ? [NSString stringWithFormat:@"%c", tolower(x)] : @"";
+            for (int d = 1; d >= 0; d--) [NSApp postEvent:[NSEvent keyEventWithType:d ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:key_mods timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:t charactersIgnoringModifiers:t isARepeat:NO keyCode:c] atStart:NO];
+            key_mods = 0;
+        } else {
         if (key_mods) post_flags(held | key_mods);
-        post_key(x, 1); kind = 0; up = (int)port_frames + 4;
+        post_key(x, 1); kind = 0; up = (int)port_frames + 4; }
     }
     else if (!strcmp(w, "hold") || !strcmp(w, "release")) post_key(atoi(s + at + n), w[0] == 'h');     // a key held down until its release
     else if (!strcmp(w, "do")) {              // "do 11/402": the action, as its key would run it, let go 4 frames later
@@ -360,6 +365,12 @@ static void scripted(const char *s) {
     else if (!strcmp(w, "keys")) { const char *q = s + at + n; while (*q == ' ') q++; char text[64]; size_t l = strcspn(q, ";"); snprintf(text, sizeof text, "%.*s", (int)l, q); port_settings_picture(delegate, "Keys", text); }   // "keys", or "keys water": a picture of the Keys pane, searching
     else if (!strcmp(w, "record") || !strcmp(w, "typekey") || !strcmp(w, "restore") || !strcmp(w, "usekeys") || !strcmp(w, "resetkey") || !strcmp(w, "clearkey")) {    // the Keys pane's changes, as its controls make them
         char rest[160]; size_t l = strcspn(s + at + n, ";"); snprintf(rest, sizeof rest, "%.*s", (int)l, s + at + n); port_settings_script(delegate, w, rest);
+    }
+    else if (!strcmp(w, "menu")) port_game_menu_log();          // the Game menu as it would open now
+    else if (!strcmp(w, "pick")) { char a[64] = ""; sscanf(s + at + n, "%63[^;]", a); char *b = a; while (*b == ' ') b++; port_game_menu_pick(b); }     // "pick 11/402": its item, as the mouse would choose it
+    else if (!strcmp(w, "keyeq")) {            // "keyeq 80": is this key, typed without a modifier, a menu's? It must not be: typing in the Settings window would set it off
+        int v = atoi(s + at + n); unsigned short c = 0; while (c < 127 && VK[c] != v) c++; NSString *t = [NSString stringWithFormat:@"%c", tolower(v)];
+        port_log("a plain %s is a menu's key: %s", t.UTF8String, [NSApp.mainMenu performKeyEquivalent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:t charactersIgnoringModifiers:t isARepeat:NO keyCode:c]] ? "yes" : "no");
     }
     else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
     else if (!strcmp(w, "option")) { held = atoi(s + at + n) ? NSEventModifierFlagOption : 0; post_flags(held); }
@@ -444,6 +455,7 @@ int main(int argc, char **argv) {
         NSMenu *vm = [[NSMenu alloc] initWithTitle:@"View"]; NSMenuItem *fs = [vm addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
         fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; fs.target = delegate;
         game_sizes = [[NSMenu alloc] initWithTitle:@"Game Size"]; game_sizes.delegate = delegate; game_sizes.autoenablesItems = NO; [vm addItemWithTitle:@"Game Size" action:nil keyEquivalent:@""].submenu = game_sizes; [bar addItemWithTitle:@"View" action:nil keyEquivalent:@""].submenu = vm;
+        NSMenuItem *gm = [[NSMenuItem alloc] initWithTitle:@"Game" action:nil keyEquivalent:@""]; gm.submenu = port_game_menu(); [bar insertItem:gm atIndex:1];      // gamemenu.m
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
     }
