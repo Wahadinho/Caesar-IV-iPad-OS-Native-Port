@@ -1,4 +1,4 @@
-// Trackpad gestures in the city: a two-finger slide moves the map, with Option it tilts and turns the view; a pinch zooms, a twist turns.
+// Trackpad gestures in the city: a two-finger slide moves the map, with Option it tilts the view (up and down) or turns it (sideways); a pinch zooms, a twist turns.
 // main.m gathers them from the Mac's events. The city screen takes them once a frame, where it reads its own input,
 // and moves the game's camera so that the ground stays under the fingers. A slide that starts on a list or panel
 // scrolls it instead, a line at a time, the way the mouse wheel does; so does one outside the city.
@@ -19,13 +19,15 @@ enum {                                         // the game's own
 static const double HALF_VIEW = 25 * M_PI / 180, ABOVE_GROUND = 6;      // Camera/FieldOfView (50 degrees, top to bottom) and Camera/GroundOffset in NewConstants.txt
 static const double FIRST_LINE = 4, NEXT_LINE = 15;           // points to slide before a list scrolls a line; its text is about that high
 static const double ANGLE = 0.4;                              // degrees a point; dragging with the right button turns by 0.5 a pixel
+static const double TELLS = 4;                                // points an Option-slide goes before it is settled whether it tilts or turns: fingers drift, and at the
+                                                              // tilt's limit (7 degrees from where a city starts) the drift alone would show, as a turn
 
-static enum { UNDECIDED, MAP, LIST } slide; static uint32_t began, line_frame;
+static enum { UNDECIDED, MAP, LIST } slide; static enum { EITHER, TILTS, TURNS } way; static uint32_t began, line_frame;
 static double move_x, move_y, high, lines, zoom = 1, turn; static int first, angles;
 
 // ---- from main.m: points, of a picture that many points high; a ratio; degrees against the clock
 void port_slide(int begins, int option, double dx, double dy, double height) {     // what it does is settled when it begins
-    if (begins) angles = option, slide = UNDECIDED, move_x = move_y = lines = 0, first = 1, began = 0;
+    if (begins) angles = option, slide = UNDECIDED, way = EITHER, move_x = move_y = lines = 0, first = 1, began = 0;
     if (!began) began = port_frames + 1;
     move_x += dx, move_y += dy, high = height, lines += dy; double most = 10 * NEXT_LINE; if (fabs(lines) > most) lines = copysign(most, lines);
 }
@@ -46,7 +48,9 @@ static void take(uint32_t form) {
     static uint32_t last; if (port_frames - last > 5) move_x = move_y = turn = 0, zoom = 1;       // made while another screen was in front
     last = port_frames;
     if (slide == UNDECIDED && began && (move_x || move_y)) slide = MEM32(form + FORM_DIALOG) || MEM32(form + FORM_UNDER_POINTER) ? LIST : MAP;
-    double x = slide == MAP ? move_x : 0, y = slide == MAP ? move_y : 0, z = zoom, t = -turn, tilt = 0; if (slide == MAP) move_x = move_y = 0;
+    if (slide == MAP && angles && way == EITHER && hypot(move_x, move_y) >= TELLS) way = fabs(move_x) > fabs(move_y) ? TURNS : TILTS;
+    int moves = slide == MAP && (!angles || way != EITHER);      // until it is settled, the slide adds up
+    double x = moves && !(angles && way == TILTS) ? move_x : 0, y = moves && !(angles && way == TURNS) ? move_y : 0, z = zoom, t = -turn, tilt = 0; if (moves) move_x = move_y = 0;
     zoom = 1, turn = 0; uint32_t game = MEM32(APP) ? MEM32(MEM32(APP) + APP_GAME) : 0;
     if ((!x && !y && z == 1 && !t) || !game || MEM32(form + FORM_DIALOG)) return;
     g_ecx = game; uint32_t control = hle_call_guest(CAMERA_CONTROL, 0, NULL); if (MEM32(control + CONTROL_BUSY)) return;

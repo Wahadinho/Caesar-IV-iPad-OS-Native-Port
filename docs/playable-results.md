@@ -44,12 +44,12 @@ Tests of the translation itself, on the faster build that is now played:
 | Gesture | Over the map | Over a list, message or panel |
 |---|---|---|
 | Two-finger slide | Moves the map; the ground stays under the fingers, and it glides on after a flick | Scrolls, a line for every 15 points |
-| Option + two-finger slide | Tilts the view (up and down) and turns it (sideways) | Scrolls |
+| Option + two-finger slide | Tilts the view (if it starts up or down) or turns it (if it starts sideways) | Scrolls |
 | Pinch | Zooms | |
 | Twist | Turns the view | |
 | Option-drag with one finger | Tilts and turns, like a drag with the right button | |
 
-What a slide does is settled when it begins, so letting go of Option halfway doesn't make the map jump. Tilting follows the game's own "invert" settings for the mouse.
+What a slide does is settled when it begins, so letting go of Option halfway doesn't make the map jump. An Option-slide settles in its first 4 points whether it tilts or turns, and does only that until the next slide. Before 19 December 2026 it did both at once. A city starts only 7 degrees from the flattest view, and once there, the sideways drift of the fingers was all that showed, so sliding up and down turned the view. Option-drag and Q, E, R and F don't have this rule. Tilting follows the game's own "invert" settings for the mouse.
 
 **The mouse works as it did before**: the wheel zooms or scrolls, right-drag turns the view, and the screen edges scroll. Two exceptions:
 
@@ -71,6 +71,8 @@ The gestures are in `port/trackpad.c`. They move the game's own camera, so its l
 | Map beside an open message | Moves and zooms |
 | Pinch while the help is open | Ignored, also after closing it |
 | Option + slide against a right-drag | Same directions, and the same limits: 35 and 89 degrees |
+| Option + slide with sideways drift (60 across, 200 up or down), also at both tilt limits | Tilts only; the heading stays within 0.3 degrees |
+| Option + slide mostly sideways (200 across, 60 up or down) | Turns only |
 | Letting go of Option before the glide ends | The view keeps turning; the next slide moves the map |
 | All gestures with the city running, at normal and at fastest speed | The camera ends up in the same places as with the city paused |
 | Gestures while the game moves the camera (mini-map, reset button) | Ignored until the game is done |
