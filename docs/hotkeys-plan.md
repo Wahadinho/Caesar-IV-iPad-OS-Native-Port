@@ -1,6 +1,6 @@
 # Plan: a full, optional hotkey map
 
-Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results"). Step 5 the same day: the Keys pane, and the Settings window in toolbar panes ("Step 5 results"). Step 6 on 19 December: the Game menu ("Step 6 results").
+Proposed 14 December 2026. Your decisions of the same day are in "Decisions" at the end. Each step still needs your go-ahead. Step 0, the research, was done the same day: its results are in "Step 0 results", and its only code is a trace that changes nothing (`TRACE=hotkeys`, `port/hotkeys.c`). Step 1 was done on 15 December: the map in `CaesarIV.ini` now rewrites the game's own key table ("Step 1 results"). Step 2 the same day: keys that press the game's own controls (the speed buttons), and Q, E, R and F to turn and tilt the view ("Step 2 results"). Step 3 the same day: keys for the build tools, the build menus and every building, all unbound by default ("Step 3 results"). Step 4 on 17 December: keys for the overlays, the advisors, the game's screens and saving ("Step 4 results"). Step 5 the same day: the Keys pane, and the Settings window in toolbar panes ("Step 5 results"). Step 6 on 19 December: the Game menu ("Step 6 results"). Step 7 the same day: the Trackpad pane ("Step 7 results").
 
 Sources: **(C)** read from the game's data or the translated code, **(P)** from the port's own code, **(E)** estimated.
 
@@ -307,7 +307,7 @@ Every step ends with its check run and a commit. As before, each step starts onl
 
 *Check:* each item does what its key does, with the same log line. The menu shows the keys from the map and follows a remap at once. The tick follows the speed, whether changed by key, menu or click. Command-S quick saves into the test's folder. Items are greyed out on the empire map and with a dialog open. Typing a letter in the Settings window's search field sets off nothing.
 
-**Step 7. The Trackpad pane (1 day).**
+**Step 7. The Trackpad pane (1 day). Done 19 December 2026; see "Step 7 results".**
 
 *Check:* scripted slides, pinches and twists under each choice. Smart zoom and force click are scripted the way `slide` is, since AppKit can't make gesture events. Then a check by hand on the MacBook.
 
@@ -812,6 +812,73 @@ INPUT="(the load); 1200 menu; 1220 pick PauseGame; 1250 menu; …; 1500 key 83 c
 ### What step 6 changes for the next steps
 
 - **Step 8, by hand**: open the menu with the mouse, in a window and in full screen.
+
+## Step 7 results (19 December 2026)
+
+The Settings window has a third pane, **Trackpad**, where you choose what each gesture does. With nothing changed, the gestures do what they did before. The choices are in `port/trackpad.c`, the pane in `port/settings.m`. Sources as above: (C) the translated code and data, (R) the runs.
+
+### What it does
+
+| Gesture | Choices | Default | Name in `CaesarIV.ini` after `Mac Trackpad` |
+|---|---|---|---|
+| Slide with two fingers | Move the map; turn and tilt the view; nothing | Move the map | `Slide`: Move, Turn, Off |
+| Slide while holding a key | Option, Control or Shift; turn and tilt the view, or move the map | Option, turn and tilt | `Slide Key`; `Key Slide`: Turn, Move |
+| Pinch | Zoom; nothing | Zoom | `Pinch`: Zoom, Off |
+| Twist | Turn the view; nothing | Turn | `Twist`: Turn, Off |
+| Right-click and drag by holding a key | Option, Control, Shift; no key | Option | `Drag Key` |
+| Double-tap with two fingers | Any action that isn't held; nothing | Nothing | `Smart Zoom`: an action's name, such as `PauseGame` or `11/828` |
+| Force click | The same | Nothing | `Force Click` |
+| Turning, tilting and zooming speed | 25% to 400%, in nine steps | 100% | `Turn Speed`, `Tilt Speed`, `Zoom Speed` |
+| Reverse turning, reverse tilting | Yes or no | No | `Reverse Turn`, `Reverse Tilt`: 1, 0 |
+
+- **Every change works at once** and is written through the game's settings store, as the keys are. Restore Defaults writes `Default`, for the reason given in "Step 5 results".
+- **A slide that turns and tilts** does one of the two, settled in its first 4 points (since 19 December), whichever way it is chosen.
+- **Speeds and directions** are for slides that turn and tilt, and the zooming speed for pinches. A twist always turns as far as the fingers do, and a drag with the key held is the game's own right-drag.
+- **Directions** start from the game's "Invert Mouse Yaw" and "Invert Mouse Pitch", as before. The two boxes reverse them for the trackpad alone.
+- **Over a list or a panel** a slide still scrolls, also when a slide is set to do nothing on the map.
+- **The two gestures that run an action** offer the Keys pane's list in its groups, less the held actions (scrolling, zooming, Q E R F), which a gesture can't let go of. The action runs as its key would, with its panel or screen opened first, also with "Use hotkeys" off. When it can't run (another screen in front, a text field with the focus), nothing happens.
+- **A force click is a click first.** The game has had the click by the time the Mac reports the force click.
+- **"Trackpad controls" moved here** from the General pane. Unchecked, the other choices are grey. It is still also in the Caesar IV menu.
+- The game's own actions now run their release part too when the menu or a gesture runs them: "Hide the panels" (U) acts when its key is let go (C, R).
+
+### The checks (R)
+
+In the saved city Caralis at 1280 × 800, as before. The test folders are `work/port/user-hk7-*` (ignored). Each choice was made through the pane's own control and its action, with the window hidden.
+
+| What | Result |
+|---|---|
+| Defaults | A slide moved the map 50 points; with Option it tilted 20 degrees for 50 points |
+| Slide, and slide with a key | Turn: turned 20 degrees, tilted 12. With Option set to Move: moved the map. Off: nothing. With Control or Shift as the key: that key turned the view, and Option then moved the map |
+| Reverse, speeds | Turning and tilting each went the other way. 200% turned 40 degrees for the same slide; 50% tilted 6 instead of 12. Pinch by 1.2 at 200%: 1.43 |
+| Pinch and twist off | Nothing; before that, a twist of 30 degrees turned 30 |
+| Drag with a key | Option: turned 30 degrees. With Control as the key, Option-drag didn't turn, Control-drag did. No key: no turn |
+| Double-tap | The well: opened its panel, then chose it. Pause and resume, also with "Use hotkeys" off. Hide the panels, and back. With the help in front: "not now" |
+| Force click | Theater Access: opened the overlay menu, its sub-menu, then the overlay. Ratings: opened the advisors |
+| Refused | A held action isn't in the menu. 900% as a speed |
+| A list | With Slide off, a slide over the help text scrolled 3 lines |
+| After a restart | All 13 lines were read back: no plain slide, Shift turned at 200% and reversed, double-tap paused. Restore Defaults brought back the defaults |
+| Trackpad controls off (`TRACKPAD=0`) | The camera stayed as it was for a slide, a twist and an Option-drag, double-tap did nothing, and the pane was grey |
+| `HEAPCHECK=1`, without the trace | All of the main run: no use after free or double free, to the end |
+| The THREADS=1 build, which `play.sh` runs | Slides, a speed, double-tap, Restore Defaults |
+| Pictures | `gestures`: the pane with choices changed, and grey; `settings`: General without its trackpad box |
+| Your own `CaesarIV.ini` | The same checksum before and after |
+
+**Not checked:** real fingers. AppKit can't make slides, pinches, twists, double-taps or force clicks, so the scripts start just after its events. Still to try on the MacBook:
+- a double-tap (the Mac's "Smart zoom" must be on) and a force click, which the port hadn't listened for before;
+- a slide with Shift held: the Mac may turn its up and down into sideways, as it does for a mouse wheel;
+- how the speeds feel.
+
+### Scripted input added (`port/main.m`)
+
+- `gesture <name> = <value>` changes the pane's control: `gesture Slide = Turn`, `gesture Turn Speed = 200`, `gesture Smart Zoom = 11/828`.
+- `gestures` writes a picture of the pane to `work/port/trackpad.png`; `gestures reset` presses Restore Defaults.
+- `smartzoom` and `forceclick` act as a double-tap and a force click. `control 1` and `shift 1` hold those keys, as `option 1` does.
+- `camera` logs where the view looks.
+- The `trackpad` command switches a Mac setting that every run of the same program shares. Use `TRACKPAD=0` in runs side by side.
+
+### What step 7 changes for the next steps
+
+- **Step 8, by hand** has the three things above, the Game menu with the mouse, and the Keys pane's clicks.
 
 ## Decisions
 

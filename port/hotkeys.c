@@ -166,7 +166,7 @@ int port_store_text(const char *name, char *out, size_t n) {     // 1 and the va
     let_go(MEM32(box + 4)); let_go(MEM32(box)); hle_free(hle_ptr(box));
     return found;
 }
-static void store_set_text(const char *name, const char *value) {    // into the store, then CaesarIV.ini
+void port_store_set_text(const char *name, const char *value) {    // into the store, then CaesarIV.ini
     uint32_t box = hle_va(hle_alloc(8)), store = port_call_this(STORE, 0, 0, NULL);
     make_text(box, name, 0); make_text(box + 4, value, 0);
     port_call_this(SET_TEXT, store, 2, (uint32_t[]){ box, box + 4 });
@@ -535,10 +535,12 @@ static void fired(uint32_t hk, const char *by) {    // TRACE=hotkeys: a binding 
              class_of(MEM32(hk + HK_RELEASE), a[2], sizeof a[2]), class_of(MEM32(hk + HK_FIRE), a[3], sizeof a[3]), MEM32(hk + HK_ARG));
 }
 static uint32_t binding_of(int ai, uint32_t number) { for (size_t s = 0; s < n_slots; s++) if (slots[s].action == ai && slots[s].form == number) return slots[s].hk; return 0; }
-static void run_binding(int ai) {              // an action of the game's own table, from the Game menu: what its binding does when its key is pressed (0x5AAF40), key or no key
-    uint32_t front = front_form(), hk = front && !typing(front) ? binding_of(ai, MEM32(front + FORM_NUMBER)) : 0, what = hk ? MEM32(hk + HK_PRESS) : 0;
-    if (port_trace("hotkeys")) { if (what) fired(hk, "the Game menu, as "); else port_log("hotkeys: frame %u, %s: its screen isn't in front, so not run", port_frames, actions[ai].name); }
-    if (what) port_call_this(MEM32(MEM32(what) + ACT_SLOT), what, 2, (uint32_t[]){ MEM32(hk + HK_ARG), hk });
+static const char *run_by = "the Game menu"; // what asked for it, for the trace
+static void run_binding(int ai) {              // an action of the game's own table, from the Game menu or a gesture: what its binding does when its key is pressed and let go (0x5AAF40), key or no key
+    uint32_t front = front_form(), hk = front && !typing(front) ? binding_of(ai, MEM32(front + FORM_NUMBER)) : 0;
+    if (port_trace("hotkeys")) { char by[64]; snprintf(by, sizeof by, "%s, as ", run_by); if (hk) fired(hk, by); else port_log("hotkeys: frame %u, %s: its screen isn't in front, so not run", port_frames, actions[ai].name); }
+    static const int WHEN[] = { HK_PRESS, HK_RELEASE };
+    for (int i = 0; hk && i < 2; i++) { uint32_t what = MEM32(hk + WHEN[i]); if (what) port_call_this(MEM32(MEM32(what) + ACT_SLOT), what, 2, (uint32_t[]){ MEM32(hk + HK_ARG), hk }); }
 }
 enum { MAX_OPENS = 3, MAX_WAITS = 15 };       // panels or screens opened for one press: a menu, its sub-menu, one to spare; frames to wait for one
 static void press(struct queued q) {           // as a click's release on it (0x5989E0) does, with no pointer
@@ -584,6 +586,7 @@ static void press(struct queued q) {           // as a click's release on it (0x
 static void start(int ai, const char *by) {
     const struct action *a = &actions[ai];
     if (port_trace("hotkeys")) port_log("hotkeys: frame %u, %s: %s (%s)", port_frames, by, a->name, a->game);
+    if (a->route == 'T') run_by = by;
     if (a->route == 'P' || a->route == 'T') { queue_press((struct queued){ ai, 0, 0, 0, port_frames }); return; }
     if (a->route == 'O') { port_mac_action(a->name); return; }
     for (int i = 0; i < n_holds; i++) if (holds[i].action == ai) return;
@@ -702,7 +705,7 @@ int port_hotkeys_bind(const char *name, const char *keys) {   // as the Keys pan
     struct action *a = NULL; for (size_t i = 0; i < n_actions && !a; i++) if (!strcasecmp(actions[i].name, name)) a = &actions[i];
     chord k[MAX_KEYS]; int n = parse_keys(keys, k); char text[100], line[100];
     if (!a || n < 0) { port_log("hotkeys: bind %s = %s: %s", name, keys, a ? "keys not understood" : "no such action"); return 0; }
-    snprintf(line, sizeof line, "Mac Key %s", a->name); store_set_text(line, keys_text(k, n, text, sizeof text));
+    snprintf(line, sizeof line, "Mac Key %s", a->name); port_store_set_text(line, keys_text(k, n, text, sizeof text));
     port_log("hotkeys: bind %s = %s, written to CaesarIV.ini", a->name, text[0] ? text : "no key");
     memcpy(a->want, k, sizeof k); a->n_want = n;
     if (!on) { port_log("hotkeys: the map is off (Mac Keys 0), so the game's table is left as it is"); return 1; }
@@ -780,7 +783,7 @@ static void row(struct port_key_row *r, int ai, int depth) {
     const struct action *a = &actions[ai]; char t[96]; memset(r, 0, sizeof *r);
     r->action = ai, r->depth = depth; snprintf(r->title, sizeof r->title, "%s", title_of(a, t, sizeof t)); snprintf(r->name, sizeof r->name, "%s", a->name);
     for (int k = 0; k < 2 && k < a->n_want; k++) keys_text(&a->want[k], 1, r->keys[k], sizeof r->keys[k]);
-    r->menu = a->in_menu; if (a->in_menu) menu_text(&a->menu, r->keys[2], sizeof r->keys[2]);
+    r->held = a->held; r->menu = a->in_menu; if (a->in_menu) menu_text(&a->menu, r->keys[2], sizeof r->keys[2]);
     r->n_keys = a->n_want; r->changed = !same(a->want, a->n_want, a->def, a->n_def) || memcmp(&a->menu, &a->menu_def, sizeof a->menu); r->locked = locked(a);
     for (size_t i = 0; i < n_actions; i++) if (child_of(&actions[i], ai)) r->children++;
 }
@@ -833,7 +836,7 @@ static int the_macs(const chord *c) {          // a Command chord the Mac or the
     return 0;
 }
 static int write_menu(int ai, const chord *c) {
-    struct action *a = &actions[ai]; char line[100], t[64]; snprintf(line, sizeof line, "Mac Menu %s", a->name); store_set_text(line, menu_text(c, t, sizeof t)); a->menu = *c;
+    struct action *a = &actions[ai]; char line[100], t[64]; snprintf(line, sizeof line, "Mac Menu %s", a->name); port_store_set_text(line, menu_text(c, t, sizeof t)); a->menu = *c;
     port_log("hotkeys: %s's shortcut in the Game menu = %s, written to CaesarIV.ini", a->name, t[0] ? t : "none"); return 1;
 }
 static int record_menu(int ai, const char *key, int answer, char *who, size_t n) {      // as port_hotkeys_record, for the Game menu's shortcut
@@ -881,9 +884,9 @@ int port_hotkeys_record(int ai, int slot, const char *key, int answer, char *who
 static int reset(int ai, int say) {            // "Default" in CaesarIV.ini, since the game's store can't drop a line; its defaults at once
     struct action *a = &actions[ai]; char line[100], v[300]; snprintf(line, sizeof line, "Mac Key %s", a->name);
     int had = port_store_text(line, v, sizeof v) && strcasecmp(v, "Default");
-    if (had) { store_set_text(line, "Default"); memcpy(a->want, a->def, sizeof a->def); a->n_want = a->n_def; if (on == 1) apply(ai); }
+    if (had) { port_store_set_text(line, "Default"); memcpy(a->want, a->def, sizeof a->def); a->n_want = a->n_def; if (on == 1) apply(ai); }
     snprintf(line, sizeof line, "Mac Menu %s", a->name);
-    if (a->in_menu && port_store_text(line, v, sizeof v) && strcasecmp(v, "Default")) had = 1, store_set_text(line, "Default"), a->menu = a->menu_def;
+    if (a->in_menu && port_store_text(line, v, sizeof v) && strcasecmp(v, "Default")) had = 1, port_store_set_text(line, "Default"), a->menu = a->menu_def;
     if (!had) return 0;
     if (say) port_log("hotkeys: Keys pane: %s reset to its defaults", a->name);
     return 1;
@@ -897,7 +900,7 @@ int port_hotkeys_restore_all(void) {           // every action to its defaults
 }
 void port_hotkeys_enable(int yes) {            // "Use hotkeys": Mac Keys in CaesarIV.ini, at once
     if (!port_hotkeys_ready() || yes == (on == 1)) return;
-    store_set_text("Mac Keys", yes ? "1" : "0");
+    port_store_set_text("Mac Keys", yes ? "1" : "0");
     if (getenv("HOTKEYS")) port_log("hotkeys: Keys pane: Mac Keys %d written, but HOTKEYS=%s overrules it", yes, getenv("HOTKEYS"));
     if (yes) { on = 1; use_map(); return; }
     for (size_t i = 0; i < n_actions; i++) {   // the game's table as shipped, and nothing caught
@@ -939,7 +942,14 @@ int port_hotkeys_menu_run(const char *name) {
     int ai = action_named(name); if (!pthread_main_np() || !port_hotkeys_ready() || ai < 0) return 0;
     const struct action *a = &actions[ai];
     if (!can_run(ai)) { if (port_trace("hotkeys")) port_log("hotkeys: frame %u, Game menu: %s (%s): not now", port_frames, a->name, a->game); return 0; }
-    start(ai, "Game menu"); return 1;
+    start(ai, "the Game menu"); return 1;
+}
+int port_hotkeys_once(const char *name) { int ai = action_named(name); return ai >= 0 && !actions[ai].held; }
+int port_hotkeys_run(const char *name, const char *by) {      // a gesture's action, as its key would: its panel or screen is opened for it
+    int ai = action_named(name); if (!pthread_main_np() || !port_hotkeys_ready() || ai < 0 || actions[ai].held) return 0;
+    uint32_t front = front_form(), number = front ? MEM32(front + FORM_NUMBER) : 0; const struct action *a = &actions[ai];
+    if (!front || typing(front) || (a->route == 'T' ? !binding_of(ai, number) : !on_screen(a, number))) { if (port_trace("hotkeys")) port_log("hotkeys: frame %u, %s: %s (%s): not now", port_frames, by, a->name, a->game); return 0; }
+    start(ai, by); return 1;
 }
 const char *port_hotkeys_menu_match(unsigned key, unsigned mods) {      // the item whose Command shortcut this is (its character; 1 Shift, 2 Control, 4 Option), or NULL
     for (size_t i = 0; i < n_actions && port_hotkeys_ready(); i++) if (actions[i].in_menu && actions[i].menu.key && char_of(actions[i].menu.key) == key && mask_of(&actions[i].menu) == mods) return actions[i].name;
@@ -995,7 +1005,7 @@ static void trace_frame(void) {
 void port_hotkeys_frame(void) {                // from main.m's pump, each frame
     if (!known || !pthread_main_np()) return;
     if (on < 0 && MEM32(0xD1CECC) && MEM32(0xD1CEF0) && MEM32(MANAGER) && find_bindings()) {    // the settings store has its keys, and the game has loaded its table
-        on = map_on();
+        on = map_on(); port_gestures_load();
         if (port_trace("hotkeys")) trace_settings();
         if (on) use_map(); else { for (size_t i = 0; i < n_actions; i++) read_map(&actions[i]);      // for the Keys pane, which shows the map while it is off
             port_log("hotkeys: the map is off (%s), the game's own keys as shipped", getenv("HOTKEYS") ? "HOTKEYS" : "Mac Keys 0"); }

@@ -1,4 +1,5 @@
 // Trackpad gestures in the city: a two-finger slide moves the map, with Option it tilts the view (up and down) or turns it (sideways); a pinch zooms, a twist turns.
+// That is how it starts; what each gesture does is chosen in the Settings window's Trackpad pane (docs/hotkeys-plan.md, step 7).
 // main.m gathers them from the Mac's events. The city screen takes them once a frame, where it reads its own input,
 // and moves the game's camera so that the ground stays under the fingers. A slide that starts on a list or panel
 // scrolls it instead, a line at a time, the way the mouse wheel does; so does one outside the city.
@@ -18,21 +19,74 @@ enum {                                         // the game's own
     TILT_INVERTED = 0xD1D38A, TURN_INVERTED = 0xD1D38B, BOTH_INVERTED_NEAREST = 0xD1D38C };      // the player's settings for dragging with the right button
 static const double HALF_VIEW = 25 * M_PI / 180, ABOVE_GROUND = 6;      // Camera/FieldOfView (50 degrees, top to bottom) and Camera/GroundOffset in NewConstants.txt
 static const double FIRST_LINE = 4, NEXT_LINE = 15;           // points to slide before a list scrolls a line; its text is about that high
-static const double ANGLE = 0.4;                              // degrees a point; dragging with the right button turns by 0.5 a pixel
+static const double ANGLE = 0.4;                              // degrees a point, at a speed of 100%; dragging with the right button turns by 0.5 a pixel
 static const double TELLS = 4;                                // points an Option-slide goes before it is settled whether it tilts or turns: fingers drift, and at the
                                                               // tilt's limit (7 degrees from where a city starts) the drift alone would show, as a turn
 
 static enum { UNDECIDED, MAP, LIST } slide; static enum { EITHER, TILTS, TURNS } way; static uint32_t began, line_frame;
-static double move_x, move_y, high, lines, zoom = 1, turn; static int first, angles;
+static double move_x, move_y, high, lines, zoom = 1, turn; static int first, angles, idle;      // the slide under way turns the view, or does nothing on the map
+
+// ---- what each gesture does: lines "Mac Trackpad <name>" in CaesarIV.ini, kept as the key map is (hotkeys.c); none, or "Default", for the first choice
+static struct { const char *name, *choices[5]; int def, now; } GESTURES[N_GESTURES] = {      // in the order of port.h's names for them; no choices: a number, in percent or 0 and 1
+    { "Slide", { "Move", "Turn", "Off" } }, { "Slide Key", { "Option", "Control", "Shift" } }, { "Key Slide", { "Turn", "Move" } },
+    { "Pinch", { "Zoom", "Off" } }, { "Twist", { "Turn", "Off" } }, { "Drag Key", { "Option", "Control", "Shift", "Off" } },
+    { "Reverse Turn" }, { "Reverse Tilt" }, { "Turn Speed", { 0 }, 100, 100 }, { "Tilt Speed", { 0 }, 100, 100 }, { "Zoom Speed", { 0 }, 100, 100 } };
+static struct { const char *name; char action[64]; } RUNS[2] = { { "Smart Zoom" }, { "Force Click" } };      // these run an action of hotkeys.c's list, or none
+static const unsigned KEYS[] = { 4, 2, 1, 0 };                // the choices of a key, as main.m gives them: 1 Shift, 2 Control, 4 Option
+
+static void line_of(const char *name, char *line, size_t n) { snprintf(line, n, "Mac Trackpad %s", name); }
+static int speed(int g) { return g >= GESTURE_TURN_SPEED; }
+static int understood(int g, const char *v) {                 // a value from CaesarIV.ini or a test, or -1
+    if (GESTURES[g].choices[0]) { for (int i = 0; i < 5 && GESTURES[g].choices[i]; i++) if (!strcasecmp(v, GESTURES[g].choices[i])) return i; return -1; }
+    char *end; long n = strtol(v, &end, 10); if (end == v || *end) return -1;
+    return speed(g) ? (n < 25 || n > 400 ? -1 : (int)n) : n == 0 || n == 1 ? (int)n : -1;
+}
+void port_gestures_load(void) {                // hotkeys.c: the game's settings are there
+    char line[64], v[100];
+    for (int g = 0; g < N_GESTURES; g++) {
+        line_of(GESTURES[g].name, line, sizeof line); GESTURES[g].now = GESTURES[g].def; if (!port_store_text(line, v, sizeof v) || !strcasecmp(v, "Default")) continue;
+        int n = understood(g, v); if (n < 0) port_log("trackpad: CaesarIV.ini \"%s\" = \"%s\" not understood, its default kept", line, v); else GESTURES[g].now = n;
+    }
+    for (int r = 0; r < 2; r++) {
+        line_of(RUNS[r].name, line, sizeof line); RUNS[r].action[0] = 0; if (!port_store_text(line, v, sizeof v) || !strcasecmp(v, "Default")) continue;
+        if (*v && !port_hotkeys_once(v)) port_log("trackpad: CaesarIV.ini \"%s\" = \"%s\": no action a gesture can run", line, v); else snprintf(RUNS[r].action, sizeof RUNS[r].action, "%s", v);
+    }
+}
+int port_gesture(int g) { return GESTURES[g].now; }
+const char *port_gesture_name(int g) { return GESTURES[g].name; }
+int port_gesture_value(int g, const char *v) { return understood(g, v); }
+void port_gesture_set(int g, int v) {          // the Trackpad pane: at once, and into CaesarIV.ini
+    char line[64], text[16]; line_of(GESTURES[g].name, line, sizeof line); GESTURES[g].now = v;
+    if (GESTURES[g].choices[0]) snprintf(text, sizeof text, "%s", GESTURES[g].choices[v]); else snprintf(text, sizeof text, "%d", v);
+    port_store_set_text(line, text); port_log("trackpad: %s = %s, written to CaesarIV.ini", line, text);
+}
+const char *port_gesture_action(int r) { return RUNS[r].action; }
+void port_gesture_set_action(int r, const char *action) {     // "" for nothing
+    char line[64]; line_of(RUNS[r].name, line, sizeof line); snprintf(RUNS[r].action, sizeof RUNS[r].action, "%s", action);
+    port_store_set_text(line, action); port_log("trackpad: %s = %s, written to CaesarIV.ini", line, *action ? action : "nothing");
+}
+void port_gestures_reset(void) {               // Restore Defaults; the game's store can't drop a line, so "Default" (hotkeys.c)
+    char line[64], v[100]; int n = 0;
+    for (int i = 0; i < N_GESTURES + 2; i++) { line_of(i < N_GESTURES ? GESTURES[i].name : RUNS[i - N_GESTURES].name, line, sizeof line); if (port_store_text(line, v, sizeof v) && strcasecmp(v, "Default")) port_store_set_text(line, "Default"), n++; }
+    port_gestures_load(); port_log("trackpad: Restore Defaults, %d choices back to their defaults", n);
+}
+void port_gesture_run(int r) {                 // main.m: a double tap with two fingers (0), a force click (1)
+    if (RUNS[r].action[0]) port_hotkeys_run(RUNS[r].action, RUNS[r].name);
+}
+unsigned port_drag_key(void) { return KEYS[GESTURES[GESTURE_DRAG_KEY].now]; }      // held, a click is the right button's; 0 for none
 
 // ---- from main.m: points, of a picture that many points high; a ratio; degrees against the clock
-void port_slide(int begins, int option, double dx, double dy, double height) {     // what it does is settled when it begins
-    if (begins) angles = option, slide = UNDECIDED, way = EITHER, move_x = move_y = lines = 0, first = 1, began = 0;
+void port_slide(int begins, unsigned keys, double dx, double dy, double height) {     // what it does is settled when it begins; keys held: 1 Shift, 2 Control, 4 Option
+    if (begins) {
+        int held = (keys & KEYS[GESTURES[GESTURE_SLIDE_KEY].now]) != 0, does = GESTURES[GESTURE_SLIDE].now;
+        angles = held ? !GESTURES[GESTURE_KEY_SLIDE].now : does == 1; idle = !held && does == 2;
+    }
+    if (begins) slide = UNDECIDED, way = EITHER, move_x = move_y = lines = 0, first = 1, began = 0;
     if (!began) began = port_frames + 1;
     move_x += dx, move_y += dy, high = height, lines += dy; double most = 10 * NEXT_LINE; if (fabs(lines) > most) lines = copysign(most, lines);
 }
-void port_pinch(double ratio) { zoom *= ratio; }
-void port_twist(double degrees) { turn += degrees; }
+void port_pinch(double ratio) { if (!GESTURES[GESTURE_PINCH].now && ratio > 0) zoom *= pow(ratio, GESTURES[GESTURE_ZOOM_SPEED].now / 100.0); }
+void port_twist(double degrees) { if (!GESTURES[GESTURE_TWIST].now) turn += degrees; }
 void port_lists(void) {                        // often: a notch of the wheel for every line; the game sees one a frame
     if (slide == UNDECIDED && began && port_frames - began > 3 && port_frames >= began) slide = LIST;      // no city took it
     if (slide != LIST || port_frames == line_frame || fabs(lines) < (first ? FIRST_LINE : NEXT_LINE)) return;
@@ -48,6 +102,7 @@ static void take(uint32_t form) {
     static uint32_t last; if (port_frames - last > 5) move_x = move_y = turn = 0, zoom = 1;       // made while another screen was in front
     last = port_frames;
     if (slide == UNDECIDED && began && (move_x || move_y)) slide = MEM32(form + FORM_DIALOG) || MEM32(form + FORM_UNDER_POINTER) ? LIST : MAP;
+    if (slide == MAP && idle) move_x = move_y = 0;
     if (slide == MAP && angles && way == EITHER && hypot(move_x, move_y) >= TELLS) way = fabs(move_x) > fabs(move_y) ? TURNS : TILTS;
     int moves = slide == MAP && (!angles || way != EITHER);      // until it is settled, the slide adds up
     double x = moves && !(angles && way == TILTS) ? move_x : 0, y = moves && !(angles && way == TURNS) ? move_y : 0, z = zoom, t = -turn, tilt = 0; if (moves) move_x = move_y = 0;
@@ -55,8 +110,10 @@ static void take(uint32_t form) {
     if ((!x && !y && z == 1 && !t) || !game || MEM32(form + FORM_DIALOG)) return;
     g_ecx = game; uint32_t control = hle_call_guest(CAMERA_CONTROL, 0, NULL); if (MEM32(control + CONTROL_BUSY)) return;
     double d[3], far = 0; for (int i = 0; i < 3; i++) d[i] = MEMF(CAMERA + 4 * i) - MEMF(LOOKED_AT + 4 * i), far += d[i] * d[i]; far = sqrt(far); if (!(far > 0)) return;
-    if (angles) {                              // the directions the player has set for the right button
-        int both = !MEMF(ZOOM) && MEM8(BOTH_INVERTED_NEAREST); t += (both || MEM8(TURN_INVERTED) ? -x : x) * ANGLE, tilt = (both || MEM8(TILT_INVERTED) ? -y : y) * ANGLE; x = y = 0;
+    if (angles) {                              // the directions the player has set for the right button, or the reverse
+        if (GESTURES[GESTURE_REVERSE_TURN].now) x = -x;
+        if (GESTURES[GESTURE_REVERSE_TILT].now) y = -y;
+        int both = !MEMF(ZOOM) && MEM8(BOTH_INVERTED_NEAREST); t += (both || MEM8(TURN_INVERTED) ? -x : x) * ANGLE * GESTURES[GESTURE_TURN_SPEED].now / 100, tilt = (both || MEM8(TILT_INVERTED) ? -y : y) * ANGLE * GESTURES[GESTURE_TILT_SPEED].now / 100; x = y = 0;
     }
     if ((x || y) && high > 0) {                              // across the screen, and over the ground, which the view meets at a slant
         double slant = fabs(d[2]) / far; if (slant < 0.2) slant = 0.2; double point = 2 * (far + ABOVE_GROUND / slant) * tan(HALF_VIEW) / high;       // how much ground one point covers

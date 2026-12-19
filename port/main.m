@@ -300,8 +300,9 @@ static void flags(NSEvent *e) {
     for (int i = 0; i < 3; i++) if ((was ^ now) & M[i].m) { hle_input_key((now & M[i].m) != 0, M[i].vk, SC[M[i].vk]); static const uint8_t G[] = { 0x10, 0x11, 0x12 }; hle_input_key_state(G[i], (now & M[i].m) != 0); }
     was = now;
 }
-static void scrolled(int begins, int fingers, int option, double dx, double dy) {          // in points; a mouse wheel's notch is 30. Fingers on a trackpad slide, a mouse's wheel turns
-    if (fingers && trackpad()) { port_slide(begins, option, dx, dy, stage.frame.size.height); return; }
+static unsigned keys_of(NSEventModifierFlags f) { return (f & NSEventModifierFlagShift ? 1 : 0) | (f & NSEventModifierFlagControl ? 2 : 0) | (f & NSEventModifierFlagOption ? 4 : 0); }      // held with a gesture, as trackpad.c takes them
+static void scrolled(int begins, int fingers, unsigned keys, double dx, double dy) {          // in points; a mouse wheel's notch is 30. Fingers on a trackpad slide, a mouse's wheel turns
+    if (fingers && trackpad()) { port_slide(begins, keys, dx, dy, stage.frame.size.height); return; }
     static double acc; acc += dy * 4; int n = (int)acc; if (n) { hle_input_wheel(n); acc -= n; }
 }
 // tests: INPUT="frame move x y; frame click x y; frame rclick x y; frame down x y; frame up x y (rdown, rup for the right button); frame key vk [control] [shift] [option] [command]; frame menu; frame pick action (the Game menu); frame hold vk; frame release vk; frame do action (as its key would run it); frame type text; frame fps n; frame option 1; frame battery 1 (pretend to be on battery); frame battery30 (the setting); frame settings (a picture of its window); frame bind PauseGame = K, Pause (as the Keys pane will)", in game pixels (< in a text is backspace). They are posted as Mac events
@@ -316,7 +317,7 @@ static void scripted(const char *s) {
     static NSEventModifierFlags key_mods;     // held with the key, and let go with it
     enum { FRAMES = 20 }; static int left, glides; static double gx, gy, ratio, degrees; static uint32_t last;
     if (left) {
-        if (port_frames == last) return; last = port_frames; double shown = stage.frame.size.width / view.bounds.size.width, kx = ratio_x() / shown * FRAMES, ky = ratio_y() / shown * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, held != 0, gx / kx, gy / ky);      // game pixels to points on the screen
+        if (port_frames == last) return; last = port_frames; double shown = stage.frame.size.width / view.bounds.size.width, kx = ratio_x() / shown * FRAMES, ky = ratio_y() / shown * FRAMES; if (gx || gy) scrolled(left == FRAMES && !glides, 1, keys_of(held), gx / kx, gy / ky);      // game pixels to points on the screen
         if (trackpad()) port_pinch(pow(ratio, 1.0 / FRAMES)), port_twist(degrees / FRAMES); left--; return;
     }
     if (up && port_frames > (uint32_t)up) { if (kind == 3) port_hotkeys_do(action, 0); else if (kind) post_mouse(kind == 1 ? NSEventTypeLeftMouseUp : NSEventTypeRightMouseUp, x, y); else { post_key(x, 0); if (key_mods) post_flags(held), key_mods = 0; } up = 0; return; }
@@ -373,7 +374,10 @@ static void scripted(const char *s) {
         port_log("a plain %s is a menu's key: %s", t.UTF8String, [NSApp.mainMenu performKeyEquivalent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:SCRIPTED windowNumber:win.windowNumber context:nil characters:t charactersIgnoringModifiers:t isARepeat:NO keyCode:c]] ? "yes" : "no");
     }
     else if (!strcmp(w, "wheel")) scrolled(0, 0, 0, 0, atof(s + at + n) * 30);
-    else if (!strcmp(w, "option")) { held = atoi(s + at + n) ? NSEventModifierFlagOption : 0; post_flags(held); }
+    else if (!strcmp(w, "option") || !strcmp(w, "control") || !strcmp(w, "shift")) { held = !atoi(s + at + n) ? 0 : w[0] == 'o' ? NSEventModifierFlagOption : w[0] == 'c' ? NSEventModifierFlagControl : NSEventModifierFlagShift; post_flags(held); }
+    else if (!strcmp(w, "smartzoom") || !strcmp(w, "forceclick")) { if (trackpad()) port_gesture_run(w[0] == 'f'); }      // AppKit can't make these either
+    else if (!strcmp(w, "gesture") || !strcmp(w, "gestures")) { char rest[160]; size_t l = strcspn(s + at + n, ";"); snprintf(rest, sizeof rest, "%.*s", (int)l, s + at + n); port_settings_script(delegate, w, rest); }      // "gesture Slide = Turn": the Trackpad pane's control; "gestures": a picture of the pane; "gestures reset"
+    else if (!strcmp(w, "camera")) { double h, d; port_camera_angles(&h, &d); port_log("camera: heading %.1f, %.1f degrees below the horizon", h, d); }
     else if (!strcmp(w, "up")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeLeftMouseDragged, x, y); kind = 1; up = (int)port_frames + 4; }
     else if (!strcmp(w, "rdown")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeMouseMoved, x, y); post_mouse(NSEventTypeRightMouseDown, x, y); }
     else if (!strcmp(w, "rup")) { sscanf(s + at + n, "%d %d", &x, &y); post_mouse(NSEventTypeRightMouseDragged, x, y); kind = 2; up = (int)port_frames + 4; }
@@ -382,7 +386,7 @@ static void scripted(const char *s) {
     port_log("input at frame %u: %s, %.2f s", port_frames, w, port_seconds()); const char *q = strchr(s + at, ';'); at = q ? (size_t)(q + 1 - s) : strlen(s);
 }
 static void pump(void) {
-    static BOOL turning;
+    static BOOL turning;       // the button down now counts as the right one
     if (!pthread_main_np()) return;
     @autoreleasepool {
         fit_window(); port_hotkeys_frame(); const char *script = getenv("INPUT"); if (script && win) scripted(script);
@@ -394,15 +398,17 @@ static void pump(void) {
             if (e.type != NSEventTypeAppKitDefined && e.type != NSEventTypeSystemDefined && e.type != NSEventTypeApplicationDefined) port_input_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             switch (e.type) {
             case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: if (win && e.window == win) mouse(0x200, e); break;
-            case NSEventTypeLeftMouseDown: if (in) { turning = trackpad() && e.modifierFlags & NSEventModifierFlagOption; mouse(turning ? 0x204 : 0x201, e); } break;   // Option-drag is a right-drag
+            case NSEventTypeLeftMouseDown: if (in) { turning = trackpad() && keys_of(e.modifierFlags) & port_drag_key(); mouse(turning ? 0x204 : 0x201, e); } break;   // with the key chosen for it (Option), a drag is a right-drag
             case NSEventTypeLeftMouseUp: if (win && e.window == win) mouse(turning ? 0x205 : 0x202, e), turning = 0; break;
             case NSEventTypeRightMouseDown: if (in) mouse(0x204, e); break;
             case NSEventTypeRightMouseUp: if (win && e.window == win) mouse(0x205, e); break;
             case NSEventTypeOtherMouseDown: if (in) mouse(0x207, e); break;
             case NSEventTypeOtherMouseUp: if (win && e.window == win) mouse(0x208, e); break;
-            case NSEventTypeScrollWheel: if (in || !(e.phase || e.momentumPhase) || !trackpad()) scrolled(e.phase == NSEventPhaseBegan, e.phase || e.momentumPhase, (e.modifierFlags & NSEventModifierFlagOption) != 0, e.scrollingDeltaX, e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 30); break;
+            case NSEventTypeScrollWheel: if (in || !(e.phase || e.momentumPhase) || !trackpad()) scrolled(e.phase == NSEventPhaseBegan, e.phase || e.momentumPhase, keys_of(e.modifierFlags), e.scrollingDeltaX, e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 30); break;
             case NSEventTypeMagnify: if (in && trackpad()) port_pinch(1 + e.magnification); break;
             case NSEventTypeRotate: if (in && trackpad()) port_twist(e.rotation); break;
+            case NSEventTypeSmartMagnify: if (in && trackpad()) port_gesture_run(0); break;       // a double tap with two fingers
+            case NSEventTypePressure: { static NSInteger stage_was; if (in && trackpad() && e.stage == 2 && stage_was < 2) port_gesture_run(1); stage_was = e.stage; break; }      // a force click; its click went to the game before
             case NSEventTypeKeyDown: case NSEventTypeKeyUp: {
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;      // Cmd-Q and friends are the Mac's
                 uint8_t v = e.keyCode < 128 ? VK[e.keyCode] : 0; if (v && !port_hotkeys_key(e.type == NSEventTypeKeyDown, v, e.isARepeat)) hle_input_key(e.type == NSEventTypeKeyDown, v, SC[v]);   // unless the port's hotkeys take it

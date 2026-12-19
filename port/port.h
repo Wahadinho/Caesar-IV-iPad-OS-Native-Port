@@ -56,14 +56,14 @@ void port_unimplemented(const char *name); void port_backtrace(void);
 int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
 uint32_t port_call_this(uint32_t fn, uint32_t self, int n, const uint32_t *a);   // screen.m: a __thiscall into the game; the callee pops
 // hotkeys.c: the key map in CaesarIV.ini, and the game's own key table rewritten from it (docs/hotkeys-plan.md)
-void port_hotkeys_init(void), port_hotkeys_frame(void); int port_store_text(const char *name, char *out, size_t n);
+void port_hotkeys_init(void), port_hotkeys_frame(void); int port_store_text(const char *name, char *out, size_t n); void port_store_set_text(const char *name, const char *value);
 int port_hotkeys_bind(const char *action, const char *keys);      // "PauseGame", "K, Pause": into CaesarIV.ini and the game's table
 int port_hotkeys_key(int down, unsigned vk, int repeat);            // main.m's pump, before the game sees a key: 1 if it is bound to the port's own handling (routes P and C)
 int port_hotkeys_do(const char *action, int down);                  // INPUT's "do": an action as its key would run it
 void port_hotkeys_let_go(void);                                      // main.m: the app went to the background; held turns stop
 void port_hotkeys_city(void);                                        // trackpad.c: the city's input step, where pressed controls and held turns run
 // The Keys pane (settings.m), through hotkeys.c, on the game's thread (AppKit's)
-struct port_key_row { int action, depth, children, n_keys, changed, locked, menu; char title[96], name[64], keys[3][48]; };   // action -1: a group's title; menu: in the Game menu, its shortcut there is the third key
+struct port_key_row { int action, depth, children, n_keys, changed, locked, menu, held; char title[96], name[64], keys[3][48]; };   // action -1: a group's title; menu: in the Game menu, its shortcut there is the third key; held: it lasts while its key is down
 int port_hotkeys_pane(struct port_key_row *rows, int max);          // the list, in order; a menu's own follow it at depth 1
 int port_hotkeys_ready(void), port_hotkeys_enabled(void), port_hotkeys_find(const char *action);
 void port_hotkeys_enable(int on), port_hotkeys_reset(int action); int port_hotkeys_restore_all(void);
@@ -73,6 +73,11 @@ const char *port_hotkeys_name_modifier(unsigned dik, char *out, size_t n);
 // The Game menu (gamemenu.m), through hotkeys.c, on the game's thread
 struct port_menu_state { int can, on; unsigned short key; unsigned mods; };     // it can run now; ticked (pause: the game is paused); the character of the key to show, its modifiers: 1 Shift, 2 Control, 4 Option, 8 Command
 int port_hotkeys_menu(const char *action, struct port_menu_state *st), port_hotkeys_menu_run(const char *action); const char *port_hotkeys_menu_match(unsigned key, unsigned mods);
+// What each gesture does (trackpad.c), chosen in the Trackpad pane
+enum { GESTURE_SLIDE, GESTURE_SLIDE_KEY, GESTURE_KEY_SLIDE, GESTURE_PINCH, GESTURE_TWIST, GESTURE_DRAG_KEY, GESTURE_REVERSE_TURN, GESTURE_REVERSE_TILT, GESTURE_TURN_SPEED, GESTURE_TILT_SPEED, GESTURE_ZOOM_SPEED, N_GESTURES };
+void port_gestures_load(void), port_gestures_reset(void), port_gesture_set(int g, int v), port_gesture_set_action(int r, const char *action), port_gesture_run(int r);      // r: 0 a double tap with two fingers, 1 a force click
+int port_gesture(int g), port_gesture_value(int g, const char *text); const char *port_gesture_name(int g), *port_gesture_action(int r); unsigned port_drag_key(void);
+int port_hotkeys_once(const char *action), port_hotkeys_run(const char *action, const char *by);       // hotkeys.c: an action that isn't held, so a gesture can run it; run it
 void port_mac_action(const char *name);                             // main.m: FullScreen, TrackpadControls, as their menu items
 // The Settings window (settings.m) and what it asks main.m and screen.m
 int port_trackpad_on(void), port_battery30_on(void), port_full_screen_state(int *can); unsigned port_vk_of(unsigned keycode);   // main.m
@@ -87,4 +92,4 @@ void port_settings_show(id target), port_settings_picture(id target, const char 
 #endif
 int port_camera_turn(double degrees, double tilt); void port_camera_angles(double *heading, double *down);     // trackpad.c: the game's camera
 // trackpad.c: gestures for the city's camera, in points of a picture that many points high, a ratio, and degrees against the clock
-void port_slide(int begins, int option, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void), port_animtables_init(void), port_animtables_report(const char *when), port_count_frame(void);
+void port_slide(int begins, unsigned keys, double dx, double dy, double height), port_pinch(double ratio), port_twist(double degrees), port_lists(void), port_trackpad_init(void), port_animtables_init(void), port_animtables_report(const char *when), port_count_frame(void);
