@@ -4,15 +4,17 @@ A native macOS port of Caesar IV, the 2006 city builder, for Macs with Apple sil
 
 This repository holds only the tools and the Mac side. It contains no game files, no translated code and no ready-made app. You need your own copy of Caesar IV; the GOG version is the one tested.
 
+**To play**, follow [Building](#building) once, which takes about 35 minutes, then start the game with `port/play.sh` ([Playing](#playing)).
+
 ## State
 
-The game can be played: missions, building, saving and loading work, including the saves that came with the game. On a trackpad you can move, zoom, turn and tilt the map with gestures (see [the list](docs/playable-results.md#trackpad)); the mouse works as it always did. Results, known gaps and measurements are in [docs/playable-results.md](docs/playable-results.md).
+The game can be played: missions, building, saving and loading work, including the saves that came with the game. It runs in a window or in full screen at the screen's own sizes. Trackpad gestures and nearly every key can be changed, and the mouse works as it always did. Results, known gaps and measurements are in [docs/playable-results.md](docs/playable-results.md).
 
-Some known gaps: typed letters follow the US keyboard layout, and a few dozen Windows functions the game might call are not written yet (the game stops with a clear message if it calls one). Very large cities are still slow; [docs/plan-60fps-big-city.md](docs/plan-60fps-big-city.md) is the plan for that.
+Some known gaps: typed letters follow the US keyboard layout, and a few dozen Windows functions the game might call are not written yet (the game stops with a clear message if it calls one). Very large cities are still slow: the largest one tried, Roma et Nero, runs at about 11 frames a second at normal speed. [docs/plan-60fps-big-city.md](docs/plan-60fps-big-city.md) tells what was done about that and why it stops there.
 
 ## What you need
 
-- A Mac with Apple silicon
+- A Mac with Apple silicon. It is built and played on macOS 27; older versions were not tried
 - Xcode's command line tools (`xcode-select --install`)
 - Python 3 from Homebrew (`brew install python`; 3.14 was tested, macOS's own 3.9 was not)
 - [rustup](https://rustup.rs), to build mtld3d with Rust 1.100
@@ -98,9 +100,75 @@ make -f port/Makefile -j8
 make -f port/Makefile THREADS=1 -j8
 ```
 
-**Play** with `port/play.sh`. It plays `work/port/caesar4-mt`, with sound and no time limit; the log goes to `work/port/play.log`. Your settings and saves go to `work/port/user`; the game's own folder is never written to.
+The game is ready: see [Playing](#playing).
 
 `original/` and `work/` are ignored by git. Keep it that way: they hold the game and the code translated from it.
+
+## Playing
+
+From the repository's folder:
+
+```sh
+port/play.sh
+```
+
+Esc skips the opening screens. To quit, use "Leave Rome" in the main menu or Command-Q. **Command-Q quits at once, without asking to save**, so save first. The Terminal window stays busy until then. The first start takes its settings from your copy of the game.
+
+**Picture.** Control-Command-F or the green button switches to full screen and back. View > Game Size sets the game's size; the one marked "best" fills this screen sharply. A new size takes effect at the next start.
+
+**Keys.** The game's own keys work as on Windows, except that Delete and Shift-Delete do nothing, because they remove soldiers without asking. On a MacBook, hold fn for the F keys. The ones used most:
+
+| Keys | What they do |
+|---|---|
+| W A S D or the arrows | Move the map |
+| `[` and `]` | Zoom out and in |
+| Q and E, R and F | Turn the view; tilt it up and down |
+| P, `-` and `=` | Pause; slower and faster |
+| O, Space | The overlay menu; the last overlay off and on |
+| Esc | Cancel a build tool, close a panel, or open the options, where you save and load |
+| Command-S, F12 | Quick save, quick load |
+
+**Trackpad.** Slide two fingers to move the map, pinch to zoom and twist to turn. Hold Option and slide up or down to tilt, or sideways to turn. Over a list, a slide scrolls it. More in [the list of gestures](docs/playable-results.md#trackpad).
+
+**Menus and settings.** The Game menu in the menu bar has pause, the speeds, saving, loading and undo. Caesar IV > Settings (Command-comma) has three panes:
+
+- **General**: full screen, the game's size, and options that save power.
+- **Keys**: every action, with a key or two for each. The buildings, the build menus and the single overlays have no key until you give them one.
+- **Trackpad**: what each gesture does, and how fast.
+
+**Saves and settings** are in `work/port/user`; the game's own folder is never written to.
+
+- **Back it up**: it is the only part of `work/` that can't be built again. Don't delete `work/` without copying it first.
+- **Your saves**, `.c4s` files, are in `work/port/user/game/Data/Saved Games`. Saves from Windows can be copied there.
+- **The settings**, keys and gestures included, are in `work/port/user/game/CaesarIV.ini`.
+
+**If something goes wrong**, look at the end of `work/port/play.log`, which holds the last run only. If `port/play.sh` returns at once and the log says "No such file or directory", the second command of step 7 hasn't been run or has failed. When you report a problem, send the end of that log, but never the game's files or anything else from `original/` or `work/`.
+
+## Updating
+
+Quit the game, then:
+
+```sh
+git pull
+git submodule update --init
+make -f port/Makefile -j8
+make -f port/Makefile THREADS=1 -j8
+```
+
+That is enough for most updates. Some also change how the game is translated. This lists the files that matter, right after `git pull`:
+
+```sh
+git diff --stat ORIG_HEAD HEAD -- tools third_party port/lift.flags port/patch_runtime.py
+```
+
+If it prints nothing, you are done. Otherwise repeat these steps of [Building](#building) first, then the two `make` commands. In a new Terminal window, set `PY` and `P` again as step 3 does.
+
+| Changed | Repeat |
+|---|---|
+| `third_party/mtld3d` | Step 6 |
+| `port/lift.flags` or `port/patch_runtime.py` | The `port/lift_cc.sh` lines of steps 4 and 5 |
+| `tools/patch_game.py` or `tools/run_lift.py` | Step 4 |
+| `third_party/pcrecomp`, or another script that steps 3 to 5 use | Steps 3 to 5 |
 
 ## Layout
 
@@ -111,7 +179,7 @@ make -f port/Makefile THREADS=1 -j8
 | `docs/` | Results of each phase and the plans |
 | `third_party/` | [pcrecomp](https://github.com/sp00nznet/pcrecomp) (x86 to C translator, MIT) and [mtld3d](https://github.com/athei/mtld3d) (Direct3D 9 on Metal, zlib), as submodules |
 | `original/` | Your copy of the game (not in the repository) |
-| `work/` | Everything generated: translated code, objects, logs (not in the repository) |
+| `work/` | Everything generated: translated code, objects, logs; also your saves and settings, in `work/port/user` (not in the repository) |
 
 ## Legal
 
