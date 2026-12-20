@@ -1,12 +1,14 @@
 #!/bin/bash
-# Builds the Mac game from your own copy of Caesar IV: ./build.sh [the game's folder]
-# Run it again after `git pull`, or if it stopped: it only does what is missing or has changed. Everything it makes stays in this folder;
+# Builds the Mac game from your own copy of Caesar IV: ./build.sh "/path/to/Caesar IV" ["/path/to/d3dx9_29.dll"]
+# Run ./build.sh again after `git pull`, or if it stopped: it only does what is missing or has changed. Everything it makes stays in this folder;
 # only a Rust you already have gets version 1.100 beside its own. DEV=1 also builds the one-thread program that the tests use.
 EXE=0b3d2bb92330aa8f974d70bfd4736b1d; D3DX=99f4fc172a5ace36cf00aa7038d23f2c      # the two files the port is made for (MD5)
-BOTTLES="$HOME/Library/Application Support/CrossOver/Bottles"; PC=third_party/pcrecomp/tools; PY=work/venv/bin/python
+PC=third_party/pcrecomp/tools; PY=work/venv/bin/python
 DYLIB=third_party/mtld3d/windows/target/native/aarch64-apple-darwin/release/libd3d9.dylib
 fail() { printf '\nStopped: %s\n' "$1" >&2; [ $BASH_SUBSHELL = 0 ] || kill $$; exit 1; }      # in a part that runs beside others, stop those too
-game=$1; if [ -n "$game" ]; then game=$(cd "$1" 2>/dev/null && pwd) || fail "there is no folder \"$1\"."; fi
+folder_of() { if [ -f "$1" ]; then cd "$(dirname "$1")"; else cd "$1"; fi 2>/dev/null && pwd -P; }      # of a file, or the folder itself
+if [ -n "$1" ]; then game=$(folder_of "$1") || fail "there is no folder \"$1\"."; fi
+if [ -n "$2" ]; then [ -f "$2" ] || fail "there is no file \"$2\"."; dll=$(folder_of "$2")/$(basename "$2"); fi
 cd "$(dirname "$0")" || exit 1
 
 # step <name> <what it does> <its input files> <command...>: runs the command, unless it ended well before with the same inputs
@@ -74,27 +76,41 @@ git rev-parse --git-dir > /dev/null 2>&1 || fail "this folder was not made with 
 [ -f work/port/caesar4-mt ] || [ "$(df -k . | awk 'NR == 2 { print $4 }')" -gt 5000000 ] || fail "this needs 5 GB of free disk space."
 for d in /opt/homebrew/opt/rustup/bin "$HOME/.cargo/bin"; do [ -x "$d/rustup" ] && PATH="$d:$PATH"; done
 
-# 2. Your copy of the game, and d3dx9_29.dll, which its installer puts in Windows' own folder
-mkdir -p original work/build; exe=original/game/CaesarIV.exe
-if [ ! -f $exe ]; then
-    if [ -z "$game" ] && [ -d "$BOTTLES" ]; then exe=$(find "$BOTTLES" -maxdepth 8 -iname CaesarIV.exe -print -quit 2>/dev/null); game=${exe%/*}; fi
-    if [ -z "$game" ] && [ -t 0 ]; then printf "Caesar IV was not found in CrossOver. Drag the game's folder into this window, then press Return: "; read game; fi
-    [ -n "$game" ] || fail "Caesar IV was not found. Name its folder: ./build.sh \"/path/to/Caesar IV\""
-    exe=$(find "$game" -maxdepth 8 -iname CaesarIV.exe -print -quit 2>/dev/null); [ -n "$exe" ] || fail "there is no CaesarIV.exe in \"$game\"."
+# 2. Your copy of the game. The build and the port work on a copy of it in original/game, so yours is only read
+mkdir -p original work/build
+ask() { [ -t 0 ] && printf '%s into this window, then press Return: ' "$1" && read answer && [ -n "$answer" ]; }
+right() { [ -f "$1" ] && [ "$(md5 -q "$1")" = $2 ]; }
+if [ ! -f original/game/CaesarIV.exe ]; then
+    if [ -z "$game" ]; then
+        ask "Drag the folder of your Caesar IV" || fail 'name the folder of your Caesar IV: ./build.sh "/path/to/Caesar IV"'
+        game=$(folder_of "$answer") || fail "there is no folder \"$answer\"."
+    fi
+    [ -f "$game/CaesarIV.exe" ] || fail "there is no CaesarIV.exe in \"$game\"."
+    right "$game/CaesarIV.exe" $EXE || fail "\"$game\" has another version of the game. The port is made for the one GOG sells."
 fi
-[ "$(md5 -q "$exe")" = $EXE ] || fail "\"$exe\" is another version of the game. The port is made for the one GOG sells."
-if [ ! -f original/d3dx9_29.dll ]; then
-    dll=$(for d in "${exe%/*}" "${exe%%/drive_c/*}/drive_c/windows" "$BOTTLES"; do [ -d "$d" ] && find "$d" -iname d3dx9_29.dll 2>/dev/null; done |
-        while read -r f; do [ "$(md5 -q "$f")" = $D3DX ] && echo "$f" && break; done)
-    [ -n "$dll" ] || fail "Microsoft's d3dx9_29.dll was not found. The game's installer puts it in Windows' own folder: on a Windows PC, C:\\Windows\\SysWOW64. Copy it into \"$PWD/original\" and run ./build.sh again."
+# d3dx9_29.dll belongs to the game too, but its installer puts it in Windows' own folder: look there, on the disk or in the bottle the game is in
+if [ -z "$dll" ] && [ ! -f original/d3dx9_29.dll ]; then
+    d=${game:-$PWD/original/game}; right "$d/d3dx9_29.dll" $D3DX && dll=$d/d3dx9_29.dll
+    while [ -z "$dll" ] && [ "$d" != / ]; do
+        d=$(dirname "$d"); for w in windows/system32 windows/syswow64 Windows/System32 Windows/SysWOW64; do right "$d/$w/d3dx9_29.dll" $D3DX && dll=$d/$w/d3dx9_29.dll && break; done
+    done
+    if [ -z "$dll" ]; then
+        echo "The game also needs Microsoft's d3dx9_29.dll, which its installer puts in Windows' own folder (C:\\Windows\\SysWOW64)."
+        ask "Drag that file" || fail 'name that file after the game: ./build.sh "/path/to/Caesar IV" "/path/to/d3dx9_29.dll"'; dll=$answer
+    fi
+fi
+if [ -n "$dll" ]; then
+    right "$dll" $D3DX || fail "\"$dll\" is not the d3dx9_29.dll the port is made for (version 9.11.519.0000, the 32-bit one)."
     cp "$dll" original/d3dx9_29.dll || fail "d3dx9_29.dll could not be copied."
 fi
-[ "$(md5 -q original/d3dx9_29.dll)" = $D3DX ] || fail "original/d3dx9_29.dll is another version than the port is made for (9.11.519.0000, the 32-bit one)."
+right original/d3dx9_29.dll $D3DX || fail "original/d3dx9_29.dll is not the one the port is made for (version 9.11.519.0000, the 32-bit one)."
 if [ ! -f original/game/CaesarIV.exe ]; then
-    echo "Copying the game from \"${exe%/*}\""; rm -rf original/game.new
-    cp -cR "${exe%/*}" original/game.new 2>/dev/null || { rm -rf original/game.new; cp -R "${exe%/*}" original/game.new; } || fail "the game could not be copied."      # -c: takes no space on the same disk
+    [ ! -e original/game ] && [ ! -L original/game ] || fail "original/game is there already, but without CaesarIV.exe. Move it away first."
+    echo "Copying the game from \"$game\""; rm -rf original/game.new
+    cp -cR "$game" original/game.new 2>/dev/null || { rm -rf original/game.new; cp -R "$game" original/game.new; } || fail "the game could not be copied."      # -c: takes no space on the same disk
     mv original/game.new original/game || fail "the game could not be copied to original/game."
 fi
+right original/game/CaesarIV.exe $EXE || fail "original/game has another version of the game. The port is made for the one GOG sells."
 
 # 3. The build
 if [ -f work/port/caesar4-mt ]; then echo "Building what is missing or has changed."

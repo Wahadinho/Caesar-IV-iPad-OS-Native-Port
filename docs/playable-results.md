@@ -194,13 +194,20 @@ mkdir -p work/ghidra
 "$(brew --prefix)/opt/ghidra/libexec/support/analyzeHeadless" "$PWD/work/ghidra" C4a -import "$PWD/work/lift/C4a.exe" -scriptPath "$PWD/tools/ghidra" -postScript ExportFuncs.java "$PWD/work/ghidra/functions.tsv" > work/ghidra/analyze.log 2>&1
 ```
 
+**The game is copied** from the path the player gives to `original/game`, with `cp -c`, which takes no space on the same disk. A link instead was tried on 20 December 2026 and dropped, because it put the player's own files at risk:
+
+- The port sends writes to `work/port/user` by comparing paths with `original`. Through a link, the current folder is the real one, so `CaesarIV.ini` was written into the game's own folder.
+- Deleting a file that only the game's folder has, such as a save that came with it, deletes it there, in the copy too (read in the code, `DeleteFileA` in pcrecomp's `kernel32_ext.c`).
+
+With the copy, a city was loaded, saved and a setting changed: every file in the player's folder and in the copy kept its contents and date.
+
 **`build.sh`, tested from a fresh clone** on 19 and 20 December 2026. The clone was in a folder with a space in its name, with an empty home folder, only Apple's command line tools (their Python 3.9 and compiler, not Xcode's) and no Homebrew or Rust to be found.
 
 - **Same files.** The function list, all of `work/lift/gen2` and the C of all five DLLs came out byte for byte as in the working folder, and the game it built reached its main menu.
 - **`d3dx9_29` in 2 minutes instead of 23**, with 3.5 GB of memory instead of about 20. pcrecomp decoded the code that D3DX's functions share again for each of them, 92% of the time. `tools/disasm.py` decodes each instruction once. Its function lists are the same for the game and all five DLLs.
 - **Running it again:** with nothing changed, 1 second; after a change in `port/`, only that file is compiled; after a change to `tools/patch_game.py`, only the game is translated and compiled again, not the DLLs.
-- **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. It says what to do for: no game, a wrong folder, another version of the game, no `d3dx9_29.dll` or another version of it, no command line tools, under 5 GB free, the game running, and a folder that isn't a git clone.
-- **Not tried:** the whole time on an awake Mac (this one slept through most of it), the download of Rust's installer itself (a copy from this Mac stood in for it), a real Mac with 8 or 16 GB, a game folder from a Windows PC, and an Intel Mac.
+- **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. It says what to do for: no path, a wrong folder, another version of the game, an incomplete `original/game`, no `d3dx9_29.dll` or another version of it, no command line tools, too little free space, the game running, and a folder that isn't a git clone.
+- **Not tried:** the whole time on an awake Mac (this one slept through most of it), the download of Rust's installer itself (a copy from this Mac stood in for it), a real Mac with 8 or 16 GB, a game folder from a real Windows PC, and an Intel Mac. A game on another disk, with `d3dx9_29.dll` in that disk's Windows folder, was tried with a disk image.
 
 **Before the script, by hand,** tested from a fresh clone on 14 December 2026, on the M4 Max: once step by step, then again in a second clone by running the README's command blocks in order, unchanged except for the bottle's folder. The second build took 35 minutes, made the same files as the first (`d3dx9_29` too), and its `caesar4-mt` reached the main menu. The steps that weren't written down before (the function list, `d3dx9_29.dll`, the DLLs' bases, Rust 1.100) were taken from the first session's commands of 11 December.
 

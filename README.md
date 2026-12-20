@@ -9,7 +9,8 @@ This repository contains no game files, no translated code and no ready-made app
 ## What you need
 
 - **A Mac with Apple silicon.** The port is built and played on macOS 27; older versions were not tried.
-- **Caesar IV from GOG**, installed with CrossOver on this Mac, or on a Windows PC.
+- **The files of Caesar IV from GOG**, as its installer puts them on a disk: the folder with `CaesarIV.exe` in it.
+- **Microsoft's `d3dx9_29.dll`**, which the same installer puts in Windows' own folder, `C:\Windows\SysWOW64` (`system32` on a 32-bit Windows).
 - **Apple's command line tools.** If you don't have them, run `xcode-select --install`.
 - **5 GB of free disk space** and an internet connection.
 
@@ -18,17 +19,19 @@ This repository contains no game files, no translated code and no ready-made app
 ```sh
 git clone https://github.com/ostoich/caesar4-mac.git
 cd caesar4-mac
-./build.sh
+./build.sh "/path/to/Caesar IV"
 ```
 
-The script finds the game in CrossOver and copies it, so the original is never changed. The first build takes several minutes on an M4 Max, and longer on slower Macs. You can stop it with Control-C: the next `./build.sh` goes on from there.
+Without a path, the script asks for it, and you can drag the folder into the Terminal window. The first build takes several minutes on an M4 Max, and longer on slower Macs. You can stop it with Control-C: `./build.sh` goes on from there, and needs no path any more.
 
 Whatever else it needs, such as Rust and two Python packages, it downloads into this folder. If you already use rustup, it adds Rust 1.100 to that instead.
 
-**If your game is on a Windows PC,** copy its folder to the Mac. Then copy `C:\Windows\SysWOW64\d3dx9_29.dll` into that folder, because the game needs it too. Give the script the folder's name:
+**Your own game is only read.** The script copies it to `original/game`, and the port uses that copy from then on. On the same disk, the copy takes no extra space.
+
+**`d3dx9_29.dll`** is found by itself if it's in the game's folder, or in the Windows folder of the disk the game is on. Otherwise name it too:
 
 ```sh
-./build.sh "/path/to/Caesar IV"
+./build.sh "/path/to/Caesar IV" "/path/to/d3dx9_29.dll"
 ```
 
 ## Play
