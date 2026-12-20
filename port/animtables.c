@@ -12,7 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "port.h"
-extern uint32_t port_frames, port_draws; extern char port_root[];
+extern uint32_t port_frames, port_draws; extern char port_made[];
 
 enum {                                         // granny2.dll's own, and where the game's imports of them are
     ADD_BINDING = 0x50057020, END = 0x50057040, SAMPLE = 0x50056650,    // CalculateAnimationLODAddMeshBinding, ...LODEnd, SampleModelAnimationsAcceleratedLOD
@@ -94,7 +94,7 @@ static void keep(const uint8_t key[16], const uint32_t *v, uint32_t n) {
 static uint32_t check_of(const uint8_t *key, const uint32_t *v, uint32_t n) { uint32_t c = 2166136261u; for (int i = 0; i < 16; i++) c = (c ^ key[i]) * 16777619u; for (uint32_t i = 0; i < n; i++) c = (c ^ v[i]) * 16777619u; return c; }
 static void open_file(void) {                  // a header, then records: key, count, numbers, check. A torn last record is left out.
                                                // Each record is appended in one write, so two games running at once don't mix them
-    char path[1200]; snprintf(path, sizeof path, "%s/work/port/cache", port_root); mkdir(path, 0755); strlcat(path, "/animation-tables.bin", sizeof path);
+    char path[1200]; snprintf(path, sizeof path, "%s/cache", port_made); mkdir(path, 0755); strlcat(path, "/animation-tables.bin", sizeof path);
     char head[32] = { 0 }; FILE *f = fopen(path, "rb"); long good = 0;
     if (f && fread(head, 1, 32, f) == 32 && !strcmp(head, VERSION)) {
         good = 32; uint8_t key[16]; uint32_t n, c, *v = NULL;

@@ -14,7 +14,8 @@ State: the game can be played: missions, building, saving and loading work. Resu
 
 ## Run and test
 
-- `./build.sh` builds everything from the player's own game, and after a pull only what changed; it is what the README tells players to run. `DEV=1 ./build.sh` also builds the one-thread `work/port/caesar4`. Keep its steps' input lists right when a script gains an input.
+- `./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"` makes `Caesar IV.app` from the player's own game; the first path alone updates it. It is what the README tells players to run. `DEV=1 ./build.sh` is ours: it takes the game from `original/`, builds both programs in `work/port` and makes no app. Keep its steps' input lists right when a script gains an input.
+- The app reads the same paths as the project's folder, from its Resources, and writes only to `~/Library` (`find_folders` in `port/main.m`). Put new files the port makes under `port_made` or `user_folder`, never under `port_root`. Test an app with `open -n -g <app> --env CFFIXED_USER_HOME=<test folder>`, so it leaves the user's `~/Library` alone.
 - `port/play.sh` plays with sound and no time limit. It plays `work/port/caesar4-mt`, the THREADS=1 build: rebuild that with `make -f port/Makefile THREADS=1`. `port/go.sh` builds, then runs for `T` seconds (default 60); `port/run.sh` only runs.
 - Test without disturbing the user: `BEHIND=1 NO_DIALOGS=1 T=20 INPUT="200 key 27; 500 key 27; 900 click 640 491" SHOT=1400 port/go.sh`. `INPUT` is frame, action, game pixels, and also mutes the sound; other actions are `rclick`, `move`, `down`, `up`, `type <text>` and `fps <n>` (see `port/main.m`). `SHOT` writes `work/port/shot-01400.bmp`; `SHOT=100s` takes the picture 100 seconds after the start instead.
 - Game speed buttons in a 1280×800 window: pause `click 1092 777`, Slow `1124 777`, Normal `1156 777`, Fast `1188 777`. Before 12 December 2026, runs labelled "normal speed" clicked Slow.

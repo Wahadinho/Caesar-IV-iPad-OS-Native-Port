@@ -1,6 +1,7 @@
 # Private: the game itself, and everything generated from it. Never commit these.
 /original/
 /work/
+*.app/
 *.exe
 *.dll
 *.asi

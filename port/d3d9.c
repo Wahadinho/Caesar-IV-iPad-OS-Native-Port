@@ -401,7 +401,7 @@ static void shoot(void *dev, uint32_t frame, int secs) {
     hrect l = { 0 }; if ((int32_t)r >= 0) r = ((uint32_t (*)(void *, hrect *, void *, uint32_t))VT(cp, 13))(cp, &l, NULL, 0x10);
     if ((int32_t)r < 0) port_log("shot: copy failed %08X", r);
     else {
-        char n[300]; extern char port_root[]; if (secs >= 0) snprintf(n, sizeof n, "%s/work/port/shot-t%04d.bmp", port_root, secs); else snprintf(n, sizeof n, "%s/work/port/shot-%05u.bmp", port_root, frame); FILE *f = fopen(n, "wb"); uint32_t z = d.w * d.h * 4;
+        char n[300]; extern char port_made[]; if (secs >= 0) snprintf(n, sizeof n, "%s/shot-t%04d.bmp", port_made, secs); else snprintf(n, sizeof n, "%s/shot-%05u.bmp", port_made, frame); FILE *f = fopen(n, "wb"); uint32_t z = d.w * d.h * 4;
         uint8_t hd[54] = { 'B', 'M' }; uint32_t v[] = { 54 + z, 0, 54, 40, d.w, (uint32_t)-(int32_t)d.h, 1 | 32 << 16, 0, z, 2835, 2835, 0, 0 }; memcpy(hd + 2, v, 52); fwrite(hd, 54, 1, f);
         uint64_t sum = 0; for (uint32_t y = 0; y < d.h; y++) { uint8_t *p = (uint8_t *)l.bits + y * l.pitch; for (uint32_t x = 0; x < d.w; x++) { sum += p[4 * x] + p[4 * x + 1] + p[4 * x + 2]; p[4 * x + 3] = 255; } fwrite(p, 4, d.w, f); }
         fclose(f); ((uint32_t (*)(void *))VT(cp, 14))(cp); port_log("shot of frame %u, %.1f s: %ux%u, mean brightness %.2f of 255", frame, port_seconds(), d.w, d.h, (double)sum / (3.0 * d.w * d.h));

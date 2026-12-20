@@ -1,7 +1,7 @@
 """Find an image's functions with pcrecomp's disasm32, decoding each instruction once: disasm.py <image> --seed-functions <json> -o <json>.
 
 disasm32 decodes every function from its start. Where thousands of functions share long stretches of code, as in D3DX's shader
-compiler, it decodes and keeps those stretches thousands of times: d3dx9_29.dll took 23 minutes and 20 GB. The instruction at an
+compiler, it decodes and keeps those stretches thousands of times: d3dx9_29.dll took 20 GB. The instruction at an
 address is always the same, so here all functions share one copy of it. The functions found are the same, byte for byte."""
 import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); PC = os.path.join(ROOT, 'third_party', 'pcrecomp', 'tools')

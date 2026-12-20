@@ -6,7 +6,7 @@ Tested 11 December 2026 on an Apple M4 Max. This covers phase 3 of the plan, "A 
 
 You can start a mission, build, watch people move in, save, and load the save in a fresh start. The saved games that came with the installation load too. One step is still open: comparing the same save with the original game.
 
-Start it with `port/play.sh`.
+Players start `Caesar IV.app`, which `build.sh` makes; from the project's folder, start it with `port/play.sh`.
 
 ## Results
 
@@ -165,7 +165,7 @@ Two faults were found and fixed on the way. A window that can't be resized kept 
 
 ## Known gaps
 
-- **Speed.** One processor core does almost all the work, so larger cities will probably be slower than Caralis.
+- **Speed.** One processor core does almost all the work, so very large cities are slow: the largest one tried runs at about 11 frames a second at Normal speed.
 - **Keyboard.** Typed letters follow the US layout, for example in a save's name.
 - **Font.** The game asks for Palatino Linotype, which Macs don't have, and gets Palatino. Letters may be a little smaller than on Windows.
 - **Miles plug-ins.** 3D sound and effects plug-ins are reported as missing.
@@ -175,7 +175,7 @@ Two faults were found and fixed on the way. A window that can't be resized kept 
 
 ## Build from scratch
 
-`./build.sh` does all of it (see the [README](../README.md#build)); `DEV=1 ./build.sh` also builds `work/port/caesar4`, the one-thread program that some tests use. Each step below is a function of that name in the script, with the exact commands. A step runs again only when its commands, its input files or the pcrecomp version differ from its last good run, which `work/build/<step>` remembers; its log is `work/build/<step>.log`. With 16 GB of memory or more, the graphics library, the game and the DLLs are made side by side. What the steps make:
+`./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"` does all of it and makes `Caesar IV.app` (see the [README](../README.md#build)). `DEV=1 ./build.sh` is for work on the port: it takes the game from `original/game` and `original/d3dx9_29.dll`, makes no app, and also builds `work/port/caesar4`, the one-thread program that some tests use. Each step below is a function of that name in the script, with the exact commands. A step runs again only when its commands, its input files or the pcrecomp version differ from its last good run, which `work/build/<step>` remembers; its log is `work/build/<step>.log`. With 16 GB of memory or more, the graphics library, the game and the DLLs are made side by side. What the steps make:
 
 1. **The function list**, `work/lift/functions.json` (`functions`). The ActiveMARK wrapper marks every section of `CaesarIV.exe` as writable uninitialised data, so pcrecomp's `rtti.py` and `vtable_scan.py` find nothing in it (0 classes). They read `work/lift/C4a.exe`, a copy with corrected section headers. The disassembler reads `work/lift/C4l.exe`, which also marks the wrapper's own code as data, so only the game is translated. Its seeds are the virtual functions from RTTI and the vtable scan inside the game's code, the C runtime's entry point 0x6AC89F, and every exception funclet and handler stub (`tools/eh_seeds.py`): 33,526 in all. `tools/add_function.py 726FD0` then adds a function that only a stored pointer leads to (`tools/missed_callbacks.py` finds such pointers after translating).
 2. **The translated game**, `work/lift/gen2`: `tools/patch_game.py`, then `tools/run_lift.py` (`translate`). The function list is made from the unpatched copy, as it was here.
@@ -187,35 +187,33 @@ After a change to `port/lift.flags` or to the `recomp_types.h` part of `port/pat
 
 `work/port/caesar4-mt` gives each thread its own registers, so its translated code is compiled into the `mt` folders with `-DRECOMP_THREADS`. See step 1 of [plan A](plan-a-skeletons-on-all-cores.md). Since 12 December 2026 `port/play.sh` plays this program, so rebuild it with `make -f port/Makefile THREADS=1` after a change; `BIN=work/port/caesar4 port/play.sh` plays the one-thread build, and `BIN=work/port/caesar4-mt port/run.sh` runs it with a time limit.
 
-**Ghidra** is used only by `tools/ehdiff.sh`, whose `tools/ehdiff_prep.py` reads `work/ghidra/functions.tsv`. After `build.sh`, with `brew install ghidra` (it brings its own Java), this makes it in about 5 minutes. The "Failed to disassemble" errors in its log are expected.
+**Ghidra** is used only by `tools/ehdiff.sh`, whose `tools/ehdiff_prep.py` reads `work/ghidra/functions.tsv`. After `build.sh`, with `brew install ghidra` (it brings its own Java), this makes it. The "Failed to disassemble" errors in its log are expected.
 
 ```sh
 mkdir -p work/ghidra
 "$(brew --prefix)/opt/ghidra/libexec/support/analyzeHeadless" "$PWD/work/ghidra" C4a -import "$PWD/work/lift/C4a.exe" -scriptPath "$PWD/tools/ghidra" -postScript ExportFuncs.java "$PWD/work/ghidra/functions.tsv" > work/ghidra/analyze.log 2>&1
 ```
 
-**The game is copied** from the path the player gives to `original/game`, with `cp -c`, which takes no space on the same disk. A link instead was tried on 20 December 2026 and dropped, because it put the player's own files at risk:
+**The app** (`make_app` in `build.sh`) has the program and mtld3d in `Contents/MacOS`, and in `Contents/Resources` the files the program reads, at the same paths as in the project's folder: `original/game`, `work/lift/C4l.exe` and `work/lift/dll/*.dll`. `original/d3dx9_29.dll` is kept for updates. So the app runs without the project's folder and the player's game. It is signed ad hoc on the player's Mac.
 
-- The port sends writes to `work/port/user` by comparing paths with `original`. Through a link, the current folder is the real one, so `CaesarIV.ini` was written into the game's own folder.
+- **It never writes inside itself** (`find_folders` in `port/main.m`). Saves and settings go to `~/Library/Application Support/Caesar IV`, caches to `~/Library/Caches/Caesar IV`, the log to `~/Library/Logs/Caesar IV.log`.
+- **mtld3d's shader cache** always goes beside the program that runs. The app's copy of mtld3d asks `port/program.c` for that path, which answers with the caches folder. `third_party/` is unchanged.
+- **The icon** is drawn by `tools/icon.m` from a picture in the player's own game, so none of its art is in this repository.
+- **Saves from `port/play.sh`** are copied for the app when it is made, if the app has no folder of its own yet. From then on the two are apart.
+
+**The game is copied** into the app, with `cp -c`, which takes no space on the same disk. The build itself reads it through the links in `work/build/original`. Playing through such a link was tried on 20 December 2026 and dropped, because it put the player's own files at risk:
+
+- The port keeps writes out of the game's folder by comparing paths with `original`. Through a link, the current folder is the real one, so `CaesarIV.ini` was written into the game's own folder.
 - Deleting a file that only the game's folder has, such as a save that came with it, deletes it there, in the copy too (read in the code, `DeleteFileA` in pcrecomp's `kernel32_ext.c`).
 
-With the copy, a city was loaded, saved and a setting changed: every file in the player's folder and in the copy kept its contents and date.
+**Tested** on 19 and 20 December 2026, from a fresh clone in a folder with a space in its name, with an empty home folder, only Apple's command line tools (their Python 3.9 and compiler, not Xcode's) and no Homebrew or Rust to be found.
 
-**`build.sh`, tested from a fresh clone** on 19 and 20 December 2026. The clone was in a folder with a space in its name, with an empty home folder, only Apple's command line tools (their Python 3.9 and compiler, not Xcode's) and no Homebrew or Rust to be found.
-
-- **Same files.** The function list, all of `work/lift/gen2` and the C of all five DLLs came out byte for byte as in the working folder, and the game it built reached its main menu.
-- **`d3dx9_29` in 2 minutes instead of 23**, with 3.5 GB of memory instead of about 20. pcrecomp decoded the code that D3DX's functions share again for each of them, 92% of the time. `tools/disasm.py` decodes each instruction once. Its function lists are the same for the game and all five DLLs.
-- **Running it again:** with nothing changed, 1 second; after a change in `port/`, only that file is compiled; after a change to `tools/patch_game.py`, only the game is translated and compiled again, not the DLLs.
-- **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. It says what to do for: no path, a wrong folder, another version of the game, an incomplete `original/game`, no `d3dx9_29.dll` or another version of it, no command line tools, too little free space, the game running, and a folder that isn't a git clone.
-- **7 minutes 23 seconds** for all of it on the M4 Max, on 20 December, plugged in and awake, with the downloads: the game found and translated in 2:31, beside it `d3dx9_29` in 4:49 and the graphics library in 0:33, then 2:28 of compiling. By hand it took 35 minutes.
-- **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a real Mac with 8 or 16 GB, a game folder from a real Windows PC, and an Intel Mac. A game on another disk, with `d3dx9_29.dll` in that disk's Windows folder, was tried with a disk image.
-
-**Before the script, by hand,** tested from a fresh clone on 14 December 2026, on the M4 Max: once step by step, then again in a second clone by running the README's command blocks in order, unchanged except for the bottle's folder. The second build took 35 minutes, made the same files as the first (`d3dx9_29` too), and its `caesar4-mt` reached the main menu. The steps that weren't written down before (the function list, `d3dx9_29.dll`, the DLLs' bases, Rust 1.100) were taken from the first session's commands of 11 December.
-
-- **Same files.** Everything the steps make came out byte for byte as in the working folder: the seeds, `functions.json` before and after `add_function.py`, the patched `C4l.exe`, all 284 files of `work/lift/gen2`, and the function lists and C of `granny2`, `mss32`, `mssmp3` and `binkw32`. `rtti.json` lists its classes in another order; the build doesn't read it.
-- **`d3dx9_29` now too.** The working folder's function list for it had been made on 11 December, before the last two changes to the seeds in `tools/lift_dll.py`: jump-table arms left out, and rows of pointers inside code, for Miles' mixers. After them only its C was made again (`RELIFT=1`), while `mss32` was translated again in full. The script now gives 4,664 seeds, and 18,510 functions and labels instead of 18,219; seven labels of the old list fall inside functions that now start a few bytes earlier. On 14 December the working folder took the fresh clone's translation, so it now matches too; the old one is kept in `work/lift/d3dx9_29-before-2026-12-14` with the two programs built from it. With the new translation both programs reach the main menu, the one-thread program also with an empty settings folder (at the display's own size); Caralis Progress loads and runs at Normal speed; and Roma et Nero runs for five minutes with the same brightness as with the old translation at 2, 3.5 and almost 5 minutes, its pictures differing no more than two runs of one program do. The 30 effect methods that `port/draw.c` reaches by address are entries in both lists.
-- **Times**, with other steps running beside some of them: finding the game's functions 2.2 minutes, translating it 69 s, compiling it 64 s (`fast`) and 80 s (`mt`); the DLLs 23 minutes for `d3dx9_29` and under 15 s each for the others, compiling `d3dx9_29` 6 minutes; mtld3d 27 s with its crates already downloaded; `make` a few seconds each. Space: 1.3 GB for the game's copy, 1.1 GB in `work/`, 0.7 GB for mtld3d's build and 0.6 GB for Rust 1.100.
-- **Not tried:** a Mac with less memory than 128 GB (finding `d3dx9_29`'s functions held 20 GB), a Mac without Homebrew's tools already installed, `d3dx9_29.dll` from Microsoft's runtime or from Windows, and an Intel Mac.
+- **Same files.** The function list, all of `work/lift/gen2` and the C of all five DLLs came out byte for byte as in the working folder. `tools/disasm.py` finds the same functions as pcrecomp's own `disasm32.py`, but decodes each instruction once, so `d3dx9_29` needs 3.5 GB of memory instead of about 20.
+- **The app**, opened as Finder does: with an empty home folder it reached the main menu; with saves it loaded a city, made a quick save and stored a trackpad setting. Nothing inside the app changed and its signature stayed whole. It also loaded and saved with the project's folder and the player's game closed to it.
+- **A crash**, made on purpose: the log has all of its report.
+- **Updating:** with the app's folder alone, the game is not copied again; after the app was moved and the port changed, only the changed file was compiled and the program replaced. Newer saves of the app stay.
+- **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. The script says what to do for: no path, a missing folder, one without the game, another version, the game's folder named first, a folder that can't be written to, and no `d3dx9_29.dll`.
+- **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a Mac with 8 or 16 GB of memory, a game folder from a real Windows PC, an Intel Mac, an app in `/Applications`, and the alert the app shows after a crash (its script compiles; nobody has seen it).
 
 ## Frame limit
 

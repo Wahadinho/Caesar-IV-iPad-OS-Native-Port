@@ -4,7 +4,7 @@
 // its events to AppKit), so the Keys pane reads and changes the map in hotkeys.c directly.
 #import <AppKit/AppKit.h>
 #include "port.h"
-extern char port_root[];
+extern char port_made[];
 
 static NSWindow *settings; static NSView *general, *keys, *gestures; static NSString *pane = @"General";
 static NSButton *trackpad_box, *battery_box, *rest_box, *full_box; static NSPopUpButton *think_menu, *size_menu; static NSTextField *size_note;
@@ -370,7 +370,7 @@ void port_settings_picture(id target, const char *which, const char *search_for)
     [settings.effectiveAppearance performAsCurrentDrawingAppearance:^{ [NSColor.windowBackgroundColor setFill]; NSRectFill(NSMakeRect(0, 0, r.pixelsWide, r.pixelsHigh)); }];
     [r drawInRect:NSMakeRect(0, 0, r.pixelsWide, r.pixelsHigh) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
     [NSGraphicsContext restoreGraphicsState]; r = out;
-    NSString *path = [NSString stringWithFormat:@"%s/work/port/%s.png", port_root, !strcmp(which, "Keys") ? "keys" : !strcmp(which, "Trackpad") ? "trackpad" : "settings"];
+    NSString *path = [NSString stringWithFormat:@"%s/%s.png", port_made, !strcmp(which, "Keys") ? "keys" : !strcmp(which, "Trackpad") ? "trackpad" : "settings"];
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
     port_log("settings: picture of the %s pane%s%s in %s", which, search_for && *search_for ? ", searching for " : "", search_for ? search_for : "", path.UTF8String);
     if (!strcmp(which, "Keys")) {              // what the list holds, for the test's log

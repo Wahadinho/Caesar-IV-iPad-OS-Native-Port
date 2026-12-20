@@ -13,6 +13,7 @@
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <spawn.h>
 #include <unistd.h>
 #include "port.h"
 #include "pe_loader.h"
@@ -39,8 +40,13 @@ void port_backtrace(void) {                    // lifted functions keep their na
     for (int i = 1; i < n && shown < 40; i++) { char *p = strstr(s[i], "sub_"); if (!p) p = strstr(s[i], "0x"), p = p ? strchr(p, ' ') : s[i]; fprintf(stderr, "    %s\n", p ? p : s[i]); shown++; }
     free(s);
 }
+static int in_app;      // started as Caesar IV.app, not from the project's folder
 static void crashed(int sig, siginfo_t *si, void *u) {
     static volatile int once; if (once++) _exit(9);
+    if (in_app && !getenv("NO_DIALOGS")) {      // an app that just vanishes tells the player nothing. Another program shows this: this one is past it
+        char *say[] = { "/usr/bin/osascript", "-e", "if button returned of (display alert \"Caesar IV stopped\" message \"Something went wrong. The end of its log says what.\" as critical buttons {\"Show Log\", \"OK\"} default button 2) is \"Show Log\" then do shell script \"open ~/Library/Logs/Caesar\\\\ IV.log\"", 0 };
+        extern char **environ; pid_t p; posix_spawn(&p, say[0], 0, 0, say, environ);
+    }
     uint64_t a = (uint64_t)si->si_addr, g = a - RECOMP_MEM_BASE;
     fprintf(stderr, "[port] signal %d at %p%s%08llX in sub_%08X (last import %s)\n  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", sig, si->si_addr, g >> 32 ? ", not guest: " : ", guest address ", g >> 32 ? 0 : g, g_cur_func, g_cur_import ? g_cur_import : "-", g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi);
     // the backtrace below leaves this function out: it starts at the address the last call returned to
@@ -145,7 +151,7 @@ static NSWindow *win; static GameView *view; static NSView *stage; static uint32
 static int want_full = -1, switching, logged;    // full screen: what the game's setting (at start) or the player asks for, -1 nothing yet; a switch under way; the picture's place logged since
 static NSString *const NO_TRACKPAD = @"NoTrackpadControls";     // the menu's setting; TRACKPAD=0 or 1 overrules it
 static int trackpad(void) { const char *t = getenv("TRACKPAD"); return t ? atoi(t) : ![NSUserDefaults.standardUserDefaults boolForKey:NO_TRACKPAD]; }
-extern char port_root[];
+extern char port_root[], port_made[]; static char user_folder[1024];      // settings and saves
 static NSString *const BATTERY30 = @"ThirtyFramesOnBattery";   // the Settings window's, on unless the player unchecks it; BATTERY30=0 or 1 overrules it
 static int battery30(void) { const char *t = getenv("BATTERY30"); return t ? atoi(t) : [NSUserDefaults.standardUserDefaults boolForKey:BATTERY30]; }
 static int on_battery(void) {                   // ON_BATTERY=1 or 0 stands in for the power cable
@@ -180,6 +186,10 @@ static void settings_state(void) { port_settings_state(); }
 @implementation GameDelegate
 - (BOOL)windowShouldClose:(id)s { closing = 1; return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { closing = 1; return NSTerminateCancel; }
+- (void)showSaves:(id)s {
+    NSString *f = [@(user_folder) stringByAppendingPathComponent:@"game/Data/Saved Games"];
+    [NSFileManager.defaultManager createDirectoryAtPath:f withIntermediateDirectories:YES attributes:nil error:nil]; [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:f]];
+}
 - (void)switchTrackpad:(id)s { [NSUserDefaults.standardUserDefaults setBool:trackpad() forKey:NO_TRACKPAD]; settings_state(); }
 - (void)switchBattery30:(id)s { [NSUserDefaults.standardUserDefaults setBool:!battery30() forKey:BATTERY30]; settings_state(); }
 - (void)switchRest:(id)s { [NSUserDefaults.standardUserDefaults setBool:![NSUserDefaults.standardUserDefaults boolForKey:REST] forKey:REST]; settings_state(); }
@@ -449,15 +459,30 @@ const win32hle_shim port_user[] = { { "LoadLibraryA", u_LoadLibraryA }, { "ShowW
 
 // ---- start
 static void on_exit_(int code) { port_log("exit %d", code); }
-char port_root[1024];
+// What the port reads is under port_root: the project's folder, or the app's Resources, where build.sh puts the same files. What it makes goes to
+// port_made (caches, tests' pictures) and user_folder (settings and saves). An app must not write inside itself: there they are the Mac's own places.
+char port_root[1024], port_made[1024];
+static void find_folders(void) { @autoreleasepool {
+    NSBundle *b = NSBundle.mainBundle; in_app = [b.bundlePath.pathExtension isEqual:@"app"];
+    if (in_app) {
+        NSString *lib = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES)[0], *log = [lib stringByAppendingPathComponent:@"Logs/Caesar IV.log"]; NSString *of[] = { @"Caches/Caesar IV", @"Application Support/Caesar IV" };
+        for (int i = 0; i < 2; i++) { NSString *f = [lib stringByAppendingPathComponent:of[i]]; [NSFileManager.defaultManager createDirectoryAtPath:f withIntermediateDirectories:YES attributes:nil error:nil]; strlcpy(i ? user_folder : port_made, f.fileSystemRepresentation, sizeof port_made); }
+        if (!getenv("PORT_LOG")) { [NSFileManager.defaultManager createDirectoryAtPath:log.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil]; freopen(log.fileSystemRepresentation, "w", stderr); setvbuf(stderr, 0, _IOLBF, 0); dup2(2, 1); }      // line by line: a crash must not lose the last ones
+        setenv("PORT_PROGRAM", [@(port_made) stringByAppendingPathComponent:@"caesar4-mt"].fileSystemRepresentation, 1);      // beside this, mtld3d keeps its shaders (program.c)
+        [NSUserDefaults.standardUserDefaults addSuiteNamed:@"caesar4-mt"];      // the Mac settings made while playing with port/play.sh
+        chdir(b.resourcePath.fileSystemRepresentation);
+    }
+    realpath(".", port_root); if (!in_app) snprintf(port_made, sizeof port_made, "%s/work/port", port_root), snprintf(user_folder, sizeof user_folder, "%s/user", port_made);
+    if (getenv("PORT_USER")) strlcpy(user_folder, getenv("PORT_USER"), sizeof user_folder);      // tests give their own: settings and saves apart from the player's
+} }
 int main(int argc, char **argv) {
-    realpath(".", port_root);
-    setvbuf(stdout, 0, _IOLBF, 0); logf_ = fopen(getenv("PORT_LOG") ?: "work/port/port.log", "w");     // PORT_LOG: tests beside a game being played
+    find_folders();
+    setvbuf(stdout, 0, _IOLBF, 0); if (!in_app || getenv("PORT_LOG")) logf_ = fopen(getenv("PORT_LOG") ?: "work/port/port.log", "w");     // PORT_LOG: tests beside a game being played
     @autoreleasepool {
         port_seconds(); [NSUserDefaults.standardUserDefaults registerDefaults:@{ BATTERY30: @YES, THINK_RATE: @30, REST: @YES }];
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         delegate = [GameDelegate new]; NSApp.delegate = delegate;
-        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m;
+        NSMenu *bar = [NSMenu new], *m = [NSMenu new]; NSMenuItem *it = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""]; [m addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","]; [m addItemWithTitle:@"Trackpad Controls" action:@selector(switchTrackpad:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Show Saved Games in Finder" action:@selector(showSaves:) keyEquivalent:@""]; [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:@"Quit Caesar IV" action:@selector(terminate:) keyEquivalent:@"q"]; it.submenu = m;
         NSMenu *vm = [[NSMenu alloc] initWithTitle:@"View"]; NSMenuItem *fs = [vm addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
         fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; fs.target = delegate;
         game_sizes = [[NSMenu alloc] initWithTitle:@"Game Size"]; game_sizes.delegate = delegate; game_sizes.autoenablesItems = NO; [vm addItemWithTitle:@"Game Size" action:nil keyEquivalent:@""].submenu = game_sizes; [bar addItemWithTitle:@"View" action:nil keyEquivalent:@""].submenu = vm;
@@ -475,8 +500,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) win32hle_register(ours[i]);
     for (size_t i = 0; i < sizeof theirs / sizeof *theirs; i++) win32hle_register(theirs[i]);
     port_d3d_init(); port_xml_init(); port_script_init(); hle_dsound_register_com(); eh32_standalone_init();
-    const char *user = getenv("PORT_USER") ? getenv("PORT_USER") : "work/port/user";   // tests give their own: settings and saves apart from the player's
-    hle_set_drive('c', "original"); mkdir(user, 0755); hle_set_overlay("original", user);   // the game's own files are never written
+    hle_set_drive('c', "original"); mkdir(user_folder, 0755); hle_set_overlay("original", user_folder);   // the game's own files are never written
     char cwd[1024]; realpath("original/game", cwd); char args[500] = "\"C:\\game\\CaesarIV.exe\""; for (int i = 1; i < argc; i++) strlcat(args, " ", sizeof args), strlcat(args, argv[i], sizeof args);
     hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
     mach_enter();
