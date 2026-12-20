@@ -6,7 +6,7 @@ Caesar IV, the 2006 city builder, as a native app for Macs with Apple silicon. A
 
 ## What you need
 
-- A Mac with Apple silicon, macOS 26 or later, 7 GB of free space and an internet connection. Only macOS 27 was tried.
+- A Mac with Apple silicon, macOS 26 or later, 7 GB of free space and an internet connection. Tried with macOS 26 and 27.
 - Your own copy of Caesar IV for Windows, version 1.2: a disk image (`.dmg`, `.iso`), a setup program (`.exe`), or the folder it is installed in. Only the edition GOG sells is known to work: there, download the offline installer for Windows, about 1.3 GB.
 
 ## Install

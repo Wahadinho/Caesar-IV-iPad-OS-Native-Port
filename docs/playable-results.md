@@ -220,7 +220,7 @@ mkdir -p work/ghidra
 - **A crash**, made on purpose: the log has all of its report.
 - **Updating:** with the app's folder alone, the game is not copied again; after the app was moved and the port changed, only the changed file was compiled and the program replaced. Newer saves of the app stay.
 - **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. The script says what to do for: no path, a missing folder, a folder or file without the game, another version, the game's folder named first, a folder that can't be written to, and a `d3dx9_29.dll` that is neither there nor downloadable.
-- **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a Mac with 8 or 16 GB of memory, a game folder from a real Windows PC, an Intel Mac, and the alert the app shows after a crash (its script compiles; nobody has seen it).
+- **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a real Mac with 8 or 16 GB of memory (a virtual one with 8 GB worked, see "The installer"), a game folder from a real Windows PC, an Intel Mac, and the alert the app shows after a crash (its script compiles; nobody has seen it).
 
 ## The installer
 
@@ -232,7 +232,7 @@ mkdir -p work/ghidra
 - **Only one edition works,** whatever it comes in: the port is made from one exact `CaesarIV.exe` (version 1.2, 16,093,185 bytes), because the translated code knows its addresses. Another one is refused with a message. The edition GOG sells has it; no other was seen.
 - **Where it works:** in a copy of its sources in `~/Library/Caches/Caesar IV Installer`, so that it can go on after a stop. The folder is removed when the app is ready. An update therefore translates and compiles everything again, with the game that is in the app.
 - **`d3dx9_29.dll`:** it is looked for in the game's folder, in the Windows folder of that disk, and in the DirectX package that a setup program brings along, as GOG's does. Otherwise `build.sh` downloads it (`fetch_dll`). Microsoft's DirectX package of June 2010 has it in its first 53 of 100 MB, and macOS's own `tar` unpacks it. The file can't be carried: Microsoft's licence for the DirectX SDK forbids passing it on to run on anything but Windows. If the download fails, the player can choose the file.
-- **Apple's command line tools:** the installer opens Apple's window for them by itself, and goes on when they are there. Installing them any other way would need the player's password, and the licence is the player's to accept.
+- **Apple's command line tools:** the installer opens Apple's window for them by itself, and goes on when they are there. Apple's window opens in the middle of the screen and has no icon in the Dock, so the installer's own window hid it at first. Now the installer's window moves to the bottom of the screen, stays above other windows while it waits, and has a button that brings Apple's to the front. Installing them any other way would need the player's password, and the licence is the player's to accept.
 
 **Signing.** The installer in the releases is signed with a "Developer ID Application" certificate and checked by Apple (notarized), so macOS doesn't block it. Without `SIGN`, `make.sh` signs ad hoc, and macOS would block a downloaded copy until the player allows it in System Settings. Each new version to publish needs all of this again:
 
@@ -255,7 +255,8 @@ spctl -a -vv "work/installer/Caesar IV Installer.app"      # must say: source=No
 - **What it explains:** no command line tools, a folder without the game, another version of the game, and another app named `Caesar IV.app`.
 - **A downloaded installer's mark** (quarantine) on the parts it carries does not reach the app it makes.
 - **Signed and notarized:** a whole install from GOG's setup program with the signed installer took about 7 minutes, and the app it made opened to the main menu. A copy downloaded from the release, with the mark of a download put on it by hand, is accepted by macOS's own check (`spctl`).
-- **Not tried:** opening an installer downloaded with a browser; Apple's window for the command line tools, so also a Mac that really has none; dropping the folder on the window (opening it with the installer was tried); and a Mac other than this one.
+- **A Mac that never had Apple's tools, with macOS 26:** the user did a whole install with the first release in a virtual Mac (UTM on the same M4 Max; macOS 26.6.2, 8 cores, 8 GB of memory), with the installer downloaded from the release and GOG's setup program. Apple's window was hidden behind the installer's, see above. Once found, the tools were installed and the installer went on by itself. The game opened and drew a city properly.
+- **Not tried:** the installer's window, as it is now, next to Apple's real one (tested with the tools missing at first and then there, but without Apple's window); dropping the folder on the window (opening it with the installer was tried); and any real Mac other than this one, so also any other chip.
 
 ## Frame limit
 

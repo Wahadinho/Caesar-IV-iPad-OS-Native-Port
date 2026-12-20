@@ -27,7 +27,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
 }
 // ---- the window: one page, whose words and buttons change
 - (void)say:(NSString *)t text:(NSString *)b main:(NSString *)m action:(SEL)ma other:(NSString *)o action:(SEL)oa {
-    title.stringValue = t; text.stringValue = b; bar.hidden = YES;
+    title.stringValue = t; text.stringValue = b; bar.hidden = win.level == NSNormalWindowLevel;      // pinned, it waits for Apple's tools
     main_button.hidden = !m; main_button.title = m ?: @""; main_button.action = ma; main_button.keyEquivalent = @"\r"; other_button.hidden = !o; other_button.title = o ?: @""; other_button.action = oa;
     for (NSButton *k in @[ main_button, other_button ]) { [k sizeToFit]; NSRect f = k.frame; f.size.width = MAX(f.size.width + 12, 96); f.origin.x = (k == main_button || main_button.hidden ? 560 - 20 : main_button.frame.origin.x - 8) - f.size.width; f.origin.y = 16; k.frame = f; }
     [self shot:t];
@@ -75,15 +75,34 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     [self run:@[ @"/bin/sh", @"-c", @"xcode-select -p && xcrun clang --version && python3 -c pass" ] with:@{} then:^(int st) { if (st) [self needTools]; else [self ask]; }];      // needs no window of Apple's
 }
 - (void)needTools {
-    [self say:@"Installing Apple's tools" text:@"The installer makes the app on this Mac with Apple's command line tools, which are not here yet. Choose Install in the window Apple shows, and agree to its licence. This goes on by itself when they are there." main:@"Open It Again" action:@selector(installTools:) other:@"Quit" action:@selector(quit:)];
+    [self pin:YES]; [self say:@"Continue in Apple's window" text:@"Choose Install there, and agree to the licence. Making the app takes Apple's command line tools, which are not on this Mac yet.\n\nWaiting for them. Can't see Apple's window?" main:@"Show Apple's Window" action:@selector(installTools:) other:@"Quit" action:@selector(quit:)];
     [self installTools:nil]; [self waitForTools];
 }
 - (void)waitForTools {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        [self run:@[ @"/bin/sh", @"-c", @"xcode-select -p && xcrun clang --version && python3 -c pass" ] with:@{} then:^(int st) { if (st) [self waitForTools]; else [self ask]; }];
+        [self run:@[ @"/bin/sh", @"-c", @"xcode-select -p && xcrun clang --version && python3 -c pass" ] with:@{} then:^(int st) { if (st) { [self waitForTools]; return; } [self pin:NO]; if (!env("INSTALLER_SHOTS")) [self->win makeKeyAndOrderFront:nil]; [self ask]; }];
     });
 }
-- (void)installTools:(id)s { if (env("INSTALLER_SHOTS")) { fprintf(stderr, "would open Apple's window\n"); return; } pid_t p; char *a[] = { "/usr/bin/xcode-select", "--install", 0 }; extern char **environ; posix_spawn(&p, a[0], 0, 0, a, environ); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ waitpid(p, 0, 0); }); }
+// Apple's window opens in the middle of the screen, where ours is, and has no icon in the Dock. So ours goes to the bottom and stays above all other
+// windows while it waits, and Apple's comes to the front
+- (void)pin:(BOOL)on {
+    win.level = on ? NSFloatingWindowLevel : NSNormalWindowLevel; if (env("INSTALLER_SHOTS")) win.alphaValue = !on;      // tests stay out of sight
+    bar.hidden = !on; bar.indeterminate = on; if (on) [bar startAnimation:nil]; else [bar stopAnimation:nil];
+}
+static NSString *const APPLES = @"com.apple.dt.CommandLineTools.installondemand";
+- (void)showApples:(int)tries {
+    NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:APPLES].firstObject;
+    if (a.finishedLaunching) { [NSApp yieldActivationToApplicationWithBundleIdentifier:APPLES]; [a activateFromApplication:NSRunningApplication.currentApplication options:NSApplicationActivateAllWindows]; }
+    else if (tries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ [self showApples:tries - 1]; });
+}
+- (void)installTools:(id)s {
+    NSRect f = (win.screen ?: NSScreen.mainScreen).visibleFrame; [win setFrameOrigin:NSMakePoint(NSMidX(f) - win.frame.size.width / 2, NSMinY(f) + 20)];
+    if (env("INSTALLER_SHOTS")) { fprintf(stderr, "would open Apple's window; ours is at %s of %s\n", NSStringFromRect(win.frame).UTF8String, NSStringFromRect(f).UTF8String); return; }
+    if (![NSRunningApplication runningApplicationsWithBundleIdentifier:APPLES].count) {
+        pid_t p; char *a[] = { "/usr/bin/xcode-select", "--install", 0 }; extern char **environ; if (!posix_spawn(&p, a[0], 0, 0, a, environ)) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ waitpid(p, 0, 0); });
+    }
+    [self showApples:40];
+}
 - (void)listen { __weak Installer *me = self; page.dropped = ^(NSArray<NSURL *> *f) { [me use:f]; }; }
 - (void)ask {
     [self listen];
