@@ -234,12 +234,14 @@ mkdir -p work/ghidra
 - **`d3dx9_29.dll`:** it is looked for in the game's folder, in the Windows folder of that disk, and in the DirectX package that a setup program brings along, as GOG's does. Otherwise `build.sh` downloads it (`fetch_dll`). Microsoft's DirectX package of June 2010 has it in its first 53 of 100 MB, and macOS's own `tar` unpacks it. The file can't be carried: Microsoft's licence for the DirectX SDK forbids passing it on to run on anything but Windows. If the download fails, the player can choose the file.
 - **Apple's command line tools:** the installer opens Apple's window for them by itself, and goes on when they are there. Installing them any other way would need the player's password, and the licence is the player's to accept.
 
-**Signing.** `make.sh` signs ad hoc, and macOS then blocks the downloaded installer until the player allows it in System Settings. To avoid that it needs a "Developer ID Application" certificate from a paid Apple developer account, and Apple's check. Not tried, for want of that certificate:
+**Signing.** The installer in the releases is signed with a "Developer ID Application" certificate and checked by Apple (notarized), so macOS doesn't block it. Without `SIGN`, `make.sh` signs ad hoc, and macOS would block a downloaded copy until the player allows it in System Settings. Each new version to publish needs all of this again:
 
 ```sh
 SIGN="Developer ID Application: <name> (<team>)" installer/make.sh
 xcrun notarytool submit "work/installer/Caesar IV Installer.zip" --keychain-profile <profile> --wait
-xcrun stapler staple "work/installer/Caesar IV Installer.app"      # then zip it again
+xcrun stapler staple "work/installer/Caesar IV Installer.app"
+ditto -c -k --keepParent "work/installer/Caesar IV Installer.app" "work/installer/Caesar IV Installer.zip"      # again, now with Apple's approval in it
+spctl -a -vv "work/installer/Caesar IV Installer.app"      # must say: source=Notarized Developer ID
 ```
 
 **Tested** on 20 December 2026, with the packed installer opened as Finder does, behind the other windows, with an empty home folder and an Applications folder of its own:
@@ -252,7 +254,8 @@ xcrun stapler staple "work/installer/Caesar IV Installer.app"      # then zip it
 - **Updating** replaced the program and kept the game in the app. While the game runs, it says to quit it first.
 - **What it explains:** no command line tools, a folder without the game, another version of the game, and another app named `Caesar IV.app`.
 - **A downloaded installer's mark** (quarantine) on the parts it carries does not reach the app it makes.
-- **Not tried:** an installer really downloaded, with macOS's block; Apple's window for the command line tools, so also a Mac that really has none; dropping the folder on the window (opening it with the installer was tried); and a Mac other than this one.
+- **Signed and notarized:** a whole install from GOG's setup program with the signed installer took about 7 minutes, and the app it made opened to the main menu. A copy downloaded from the release, with the mark of a download put on it by hand, is accepted by macOS's own check (`spctl`).
+- **Not tried:** opening an installer downloaded with a browser; Apple's window for the command line tools, so also a Mac that really has none; dropping the folder on the window (opening it with the installer was tried); and a Mac other than this one.
 
 ## Frame limit
 
