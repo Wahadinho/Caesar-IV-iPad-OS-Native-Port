@@ -1,16 +1,18 @@
 # Mac port for Caesar IV
 
-Caesar IV, the 2006 city builder, as a native app for Macs with Apple silicon. An installer makes the app on your Mac from **your own copy of the game**. This repository and the installer contain nothing of the game.
+Caesar IV, the 2006 city builder, as a native app for Macs with Apple silicon. An installer makes the app on your Mac from **your own copy of the game**. This repository and the installer contain none of the game's files.
+
+![A Roman city in Caesar IV, with its walls, aqueduct and baths](docs/forum.jpg)
 
 ## What you need
 
 - A Mac with Apple silicon, macOS 26 or later, 7 GB of free space and an internet connection. Only macOS 27 was tried.
-- Your own copy of Caesar IV for Windows, version 1.2: a disk image (`.dmg`, `.iso`), a setup program (`.exe`), or the folder it is installed in. Only the edition GOG sells is known to work.
+- Your own copy of Caesar IV for Windows, version 1.2: a disk image (`.dmg`, `.iso`), a setup program (`.exe`), or the folder it is installed in. Only the edition GOG sells is known to work: there, download the offline installer for Windows, about 1.3 GB.
 
 ## Install
 
 1. Download `Caesar IV Installer.zip` from [the releases](https://github.com/ostoich/caesar4-mac/releases) and open it.
-2. Open the installer. If macOS blocks it, go to System Settings > Privacy & Security and choose Open Anyway.
+2. Open the installer.
 3. If Apple's window about command line tools appears, choose Install there. Then choose your copy of the game.
 
 It downloads whatever is missing and puts Caesar IV in your Applications folder. Your own copy is only read.
@@ -44,8 +46,6 @@ Quit the game, download the new installer and choose Update. Your saves and sett
 ```sh
 rm -rf ~/Library/"Application Support/Caesar IV" ~/Library/Caches/"Caesar IV" ~/Library/Caches/"Caesar IV Installer" ~/Library/Logs/"Caesar IV.log" ~/Library/Preferences/io.github.ostoich.caesar4-mac.plist ~/Library/Preferences/io.github.ostoich.caesar4-mac.installer.plist
 ```
-
-Apple's command line tools stay, because other programs may use them. If nothing else does, delete the folder `/Library/Developer/CommandLineTools`.
 
 ## Build it yourself
 
