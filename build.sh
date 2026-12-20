@@ -3,8 +3,8 @@
 # The app holds a copy of the game. Once it is there, the first path is enough: after `git pull`, ./build.sh "/where/the/app/is" updates it.
 # It only does what is missing or has changed, and goes on where it stopped. What it makes on the way stays in work/ here; only a Rust you already have
 # gets version 1.100 beside its own. For work on the port, DEV=1 ./build.sh takes the game from original/ here and makes both programs, but no app.
-# The installer (installer/) runs this too. It has a folder "carried", with all that is downloaded otherwise, and sets CHECK=1 to only look whether
-# everything is there, DLL to a d3dx9_29.dll that isn't beside the game, and AGAIN to its own words for running this again.
+# The installer (installer/) runs this too. It has a folder "carried", with all that is downloaded otherwise, and sets CHECK=1 to only look at
+# the paths and the game, DLL to a d3dx9_29.dll the player chose, and AGAIN to its own words for running this again.
 EXE=0b3d2bb92330aa8f974d70bfd4736b1d; D3DX=99f4fc172a5ace36cf00aa7038d23f2c      # the two files the port is made for (MD5)
 PC=third_party/pcrecomp/tools; PY=work/venv/bin/python
 O=work/build/original      # links to the game and to d3dx9_29.dll, which are only read through them
@@ -128,9 +128,22 @@ else      # its installer puts d3dx9_29.dll in Windows' own folder: look in the 
 fi
 [ -f "$game/CaesarIV.exe" ] || fail "there is no CaesarIV.exe in \"$game\"."
 right "$game/CaesarIV.exe" $EXE || fail "\"$game\" has another version of the game. The port is made for the one GOG sells."
-right "$dll" $D3DX || fail "the game also needs Microsoft's d3dx9_29.dll (version 9.11.519.0000, the 32-bit one). Its installer puts that in C:\\Windows\\SysWOW64. Copy it into \"$([ -n "$DEV" ] && echo "$PWD/original" || echo "$game")\" and run this again." 4
 if [ -z "$DEV" ]; then mkdir -p "$where" 2>/dev/null && [ -w "$where" ] || fail "nothing can be written to \"$where\"."; fi
 [ -z "$CHECK" ] || exit 0
+fetch_dll() {      # into work/build/directx. Microsoft's terms don't let us pass the file on for a Mac, so each Mac gets it from them
+    local to=work/build/directx part; mkdir -p $to
+    for part in "-r 0-52999999" ""; do      # it is in the first 53 of the package's 100 MB; all of it, should that ever change
+        /usr/bin/curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --retry 2 $part -o $to/package \
+            https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe || return 1
+        /usr/bin/tar -xqOf $to/package '*eb2006_d3dx9_29_x86.cab' > $to/x86.cab; /usr/bin/tar -xOf $to/x86.cab d3dx9_29.dll > $to/d3dx9_29.dll
+        right $to/d3dx9_29.dll $D3DX && rm -f $to/package $to/x86.cab && return
+    done; return 1
+}
+if ! right "$dll" $D3DX; then
+    dll=$PWD/work/build/directx/d3dx9_29.dll
+    right "$dll" $D3DX || { echo "Downloading d3dx9_29.dll from Microsoft."; fetch_dll 2> work/build/directx.log && echo "  done downloading d3dx9_29.dll"; } ||
+        fail "the game needs Microsoft's d3dx9_29.dll, and it could not be downloaded. Check the internet connection and run this again, or copy the file into \"$game\": on the Windows PC where the game is installed, it is in C:\\Windows\\SysWOW64." 4
+fi
 ln -sfn "$game" $O/game && ln -sfn "$dll" $O/d3dx9_29.dll || fail "the links in $O could not be made."
 
 # 3. The build

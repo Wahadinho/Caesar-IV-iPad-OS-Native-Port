@@ -75,14 +75,15 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     [self run:@[ @"/bin/sh", @"-c", @"xcode-select -p && xcrun clang --version && python3 -c pass" ] with:@{} then:^(int st) { if (st) [self needTools]; else [self ask]; }];      // needs no window of Apple's
 }
 - (void)needTools {
-    [self say:@"Apple's command line tools are needed" text:@"The installer makes the app on this Mac, and uses them for that. They are free. Choose Install, and Apple's own window opens. This goes on by itself when they are there." main:@"Install…" action:@selector(installTools:) other:@"Quit" action:@selector(quit:)]; [self waitForTools];
+    [self say:@"Installing Apple's tools" text:@"The installer makes the app on this Mac with Apple's command line tools, which are not here yet. Choose Install in the window Apple shows, and agree to its licence. This goes on by itself when they are there." main:@"Open It Again" action:@selector(installTools:) other:@"Quit" action:@selector(quit:)];
+    [self installTools:nil]; [self waitForTools];
 }
 - (void)waitForTools {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [self run:@[ @"/bin/sh", @"-c", @"xcode-select -p && xcrun clang --version && python3 -c pass" ] with:@{} then:^(int st) { if (st) [self waitForTools]; else [self ask]; }];
     });
 }
-- (void)installTools:(id)s { pid_t p; char *a[] = { "/usr/bin/xcode-select", "--install", 0 }; extern char **environ; posix_spawn(&p, a[0], 0, 0, a, environ); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ waitpid(p, 0, 0); }); }
+- (void)installTools:(id)s { if (env("INSTALLER_SHOTS")) { fprintf(stderr, "would open Apple's window\n"); return; } pid_t p; char *a[] = { "/usr/bin/xcode-select", "--install", 0 }; extern char **environ; posix_spawn(&p, a[0], 0, 0, a, environ); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ waitpid(p, 0, 0); }); }
 - (void)listen { __weak Installer *me = self; page.dropped = ^(NSArray<NSURL *> *f) { [me use:f]; }; }
 - (void)ask {
     [self listen];
@@ -120,8 +121,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     if (!game && !self.installed) { [self ask]; return; }
     page.dropped = nil; [self build:@{ @"CHECK": @"1" } then:^(int st) {
         [self listen];
-        if (st == 4) [self say:@"One more file is needed" text:[NSString stringWithFormat:@"%@The game also uses Microsoft's d3dx9_29.dll, which is not in the game's own folder. On the Windows PC where the game is installed it is in C:\\Windows\\SysWOW64. Copy it to this Mac and choose it.", self->dll ? @"That was another version of the file. " : @""] main:@"Choose File…" action:@selector(chooseDLL:) other:@"Choose Another Folder…" action:@selector(choose:)];
-        else if (st) [self problem]; else [self make:nil];
+        if (st) [self problem:st]; else [self make:nil];
     }];
 }
 - (void)make:(id)s {
@@ -132,7 +132,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     [self build:@{} then:^(int st) {
         [self->timer invalidate]; self->timer = nil; [NSProcessInfo.processInfo endActivity:self->activity]; self->activity = nil;
         if (self->quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
-        if (self->stopping) { self->game = nil; [self ask]; } else if (st) [self problem]; else [self done];
+        if (self->stopping) { self->game = nil; [self ask]; } else if (st) [self problem:st]; else [self done];
     }]; [self progress:nil];
 }
 - (int)count:(const char *)what {
@@ -141,13 +141,18 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
 - (void)progress:(id)s {      // each part's share is about what it takes
     NSString *log = self.said; BOOL (^did)(NSString *) = ^BOOL(NSString *w) { return [log containsString:[@"  done " stringByAppendingString:w]]; };
     BOOL found = did(@"finding the game's functions"), lifted = did(@"translating the game to C"), dx = did(@"translating the library d3dx9_29"), compiled = did(@"compiling the game"); double f = 0.02 + 0.15 * found + 0.12 * lifted + 0.32 * dx; NSString *t;
-    if (!found) t = @"Finding the game's code…"; else if (!lifted) t = @"Translating the game…"; else if (!dx) t = @"Translating its graphics code…";
+    if ([log containsString:@"Downloading d3dx9_29.dll"] && !did(@"downloading d3dx9_29.dll")) {
+        double mb = [NSFileManager.defaultManager attributesOfItemAtPath:[work stringByAppendingPathComponent:@"work/build/directx/package"] error:nil].fileSize / 1e6; f = 0.02 * MIN(1, mb / 53); t = [NSString stringWithFormat:mb > 53 ? @"Downloading a file from Microsoft: %.0f MB" : @"Downloading a file from Microsoft: %.0f of 53 MB", mb];
+    } else if (!found) t = @"Finding the game's code…"; else if (!lifted) t = @"Translating the game…"; else if (!dx) t = @"Translating its graphics code…";
     else { int c = [self count:"c"], o = MIN([self count:"o"], c); f = 0.61 + (c ? 0.34 * o / c : 0); t = compiled ? @"Putting the app together…" : [NSString stringWithFormat:@"Compiling: %d of %d parts", o, c]; if (compiled) f = 0.96; }
     if (stopping) t = @"Stopping…"; bar.doubleValue = MAX(bar.doubleValue, f); t = [NSString stringWithFormat:@"%@\n\nYou can use the Mac meanwhile.", t];
-    if (![t isEqual:text.stringValue]) { BOOL count = [t hasPrefix:@"Compiling"] && [text.stringValue hasPrefix:@"Compiling"]; text.stringValue = t; if (!count) [self shot:title.stringValue]; }
+    if (![t isEqual:text.stringValue]) { BOOL count = [[t componentsSeparatedByString:@":"][0] isEqual:[text.stringValue componentsSeparatedByString:@":"][0]]; text.stringValue = t; if (!count) [self shot:title.stringValue]; }
 }
 - (void)stop:(id)s { if (running) { stopping = YES; kill(-running, SIGTERM); [self progress:nil]; } }
-- (void)problem {
+- (void)problem:(int)st {
+    if (st == 4) {      // build.sh found no d3dx9_29.dll and could not download it
+        [self listen]; [self say:@"One more file is needed" text:[NSString stringWithFormat:@"%@Microsoft's d3dx9_29.dll could not be downloaded, and the game needs it. Check the internet connection and try again, or choose the file: on the Windows PC where the game is installed, it is in C:\\Windows\\SysWOW64.", dll ? @"That was another version of the file. " : @""] main:@"Try Again" action:@selector(again:) other:@"Choose File…" action:@selector(chooseDLL:)]; return;
+    }
     NSString *l = self.said; NSRange r = [l rangeOfString:@"Stopped: " options:NSBackwardsSearch]; BOOL log = !r.length; NSString *t = r.length ? [l substringFromIndex:NSMaxRange(r)] : @"The installer's log says more."; t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     problem_log = @"installer.log"; r = [t rangeOfString:@"work/build/[A-Za-z0-9_]+\\.log" options:NSRegularExpressionSearch]; if (r.length) { log = YES; problem_log = [t substringWithRange:r]; t = [t stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@" The whole log is %@.", problem_log] withString:@""]; }
     t = [[[t substringToIndex:MIN(1, t.length)] uppercaseString] stringByAppendingString:[t substringFromIndex:MIN(1, t.length)]]; [self listen];
@@ -179,7 +184,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     app = [apps stringByAppendingPathComponent:@"Caesar IV.app"]; work = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"Caesar IV Installer"];
     [self makeWindow]; [f createDirectoryAtPath:work withIntermediateDirectories:YES attributes:nil error:nil];
     // build.sh works in a copy: nothing may be written inside this app. What an earlier run of the installer made stays in work/
-    [self run:@[ @"/bin/sh", @"-c", @"rsync -a --delete --exclude /work --exclude /installer.log \"$1/\" \"$2/\" && cd \"$2\" && xattr -dr com.apple.quarantine build.sh tools port third_party carried", @"sh", [NSBundle.mainBundle pathForResource:@"source" ofType:nil] ?: @"", work ] with:@{} then:^(int st) { if (st) [self problem]; else [self start]; }];
+    [self run:@[ @"/bin/sh", @"-c", @"rsync -a --delete --exclude /work --exclude /installer.log \"$1/\" \"$2/\" && cd \"$2\" && xattr -dr com.apple.quarantine build.sh tools port third_party carried", @"sh", [NSBundle.mainBundle pathForResource:@"source" ofType:nil] ?: @"", work ] with:@{} then:^(int st) { if (st) [self problem:st]; else [self start]; }];
 }
 @end
 int main(void) { @autoreleasepool {

@@ -4,17 +4,16 @@ Caesar IV, the 2006 city builder, as a native app for Macs with Apple silicon. A
 
 ## What you need
 
-- A Mac with Apple silicon, macOS 26 or later and 5 GB of free space. Only macOS 27 was tried.
+- A Mac with Apple silicon, macOS 26 or later, 7 GB of free space and an internet connection. Only macOS 27 was tried.
 - Caesar IV from GOG, installed: the folder with `CaesarIV.exe` in it. GOG's setup program alone won't do.
-- Microsoft's `d3dx9_29.dll`, if the installer asks for it. It is on the Windows PC where the game is installed, in `C:\Windows\SysWOW64`.
 
 ## Install
 
 1. Download `Caesar IV Installer.zip` from [the releases](https://github.com/ostoich/caesar4-mac/releases) and open it.
 2. Open the installer. If macOS blocks it, go to System Settings > Privacy & Security and choose Open Anyway.
-3. Choose your game's folder. If Apple's command line tools are missing, the installer offers them first.
+3. If Apple's window about command line tools appears, choose Install there. Then choose your game's folder.
 
-It puts Caesar IV in your Applications folder. Your own game folder is only read.
+It downloads whatever is missing and puts Caesar IV in your Applications folder. Your own game folder is only read.
 
 ## Play
 
