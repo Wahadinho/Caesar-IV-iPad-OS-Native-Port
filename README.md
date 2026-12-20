@@ -5,15 +5,15 @@ Caesar IV, the 2006 city builder, as a native app for Macs with Apple silicon. A
 ## What you need
 
 - A Mac with Apple silicon, macOS 26 or later, 7 GB of free space and an internet connection. Only macOS 27 was tried.
-- Caesar IV from GOG, installed: the folder with `CaesarIV.exe` in it. GOG's setup program alone won't do.
+- Your own copy of Caesar IV for Windows, version 1.2: a disk image (`.dmg`, `.iso`), a setup program (`.exe`), or the folder it is installed in. Only the edition GOG sells is known to work.
 
 ## Install
 
 1. Download `Caesar IV Installer.zip` from [the releases](https://github.com/ostoich/caesar4-mac/releases) and open it.
 2. Open the installer. If macOS blocks it, go to System Settings > Privacy & Security and choose Open Anyway.
-3. If Apple's window about command line tools appears, choose Install there. Then choose your game's folder.
+3. If Apple's window about command line tools appears, choose Install there. Then choose your copy of the game.
 
-It downloads whatever is missing and puts Caesar IV in your Applications folder. Your own game folder is only read.
+It downloads whatever is missing and puts Caesar IV in your Applications folder. Your own copy is only read.
 
 ## Play
 
@@ -29,12 +29,12 @@ Quit the game, download the new installer and choose Update. Your saves and sett
 
 ## Build it yourself
 
-The same without the installer. Name the folder the app should go in, then the folder of your game; to update after `git pull`, the first one is enough.
+The same without the installer. Name the folder the app should go in, then your copy of the game; to update after `git pull`, the first one is enough.
 
 ```sh
 git clone https://github.com/ostoich/caesar4-mac.git
 cd caesar4-mac
-./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"
+./build.sh "/where/to/put/the/app" "/path/to/your/Caesar IV"
 ```
 
 ## If something goes wrong

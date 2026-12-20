@@ -1,6 +1,7 @@
-"""The licences of everything the installer carries that isn't ours, as one text: licences.py <mtld3d's Cargo.toml> <the Python packages' folder>."""
+"""The licences of everything the installer carries that isn't ours, as one text: licences.py <mtld3d's Cargo.toml> <the Python packages' folder>
+<innoextract's licence> <Boost's licence>."""
 import glob, json, os, subprocess, sys
-cargo = ['cargo', '+1.100']; toml, site = sys.argv[1:]
+cargo = ['cargo', '+1.100']; toml, site, inno, boost = sys.argv[1:]
 meta = json.loads(subprocess.check_output(cargo + ['metadata', '--format-version', '1', '--offline', '--filter-platform', 'aarch64-apple-darwin', '--manifest-path', toml]))
 packages = {p['id']: p for p in meta['packages']}; nodes = {n['id']: n for n in meta['resolve']['nodes']}
 todo = [p['id'] for p in meta['packages'] if p['name'] == 'd3d9' and not p['source']]; linked = set()      # what the library is linked from, not what built it
@@ -17,6 +18,8 @@ def add(title, body): parts.setdefault(body, []).append(title)
 add('mtld3d, https://github.com/athei/mtld3d', open('third_party/mtld3d/LICENSE').read().strip())
 for f in ['LICENSE', 'NOTICE'] + sorted('LICENSES/' + n for n in os.listdir('third_party/pcrecomp/LICENSES')): add('pcrecomp, https://github.com/sp00nznet/pcrecomp: ' + f, open('third_party/pcrecomp/' + f, errors='replace').read().strip())
 for n in ('capstone', 'pefile'): add(n, text(glob.glob(f'{site}/{n}-*.dist-info')[0]))
+add('innoextract 1.9, https://constexpr.org/innoextract/', open(inno).read().strip()); add('Boost, https://www.boost.org (in innoextract)', open(boost).read().strip())
+add('liblzma, https://tukaani.org/xz/ (in innoextract)', '0BSD: permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted.')
 for p in sorted((packages[i] for i in linked), key=lambda p: p['name']):
     if not p['source']: continue
     own = text(os.path.dirname(p['manifest_path'])); assert own or 'MIT' in p['license'], (p['name'], p['license'])

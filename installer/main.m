@@ -23,7 +23,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
 @interface Installer : NSObject <NSApplicationDelegate> @end
 @implementation Installer {
     NSWindow *win; Page *page; NSImageView *picture; NSTextField *title, *text; NSProgressIndicator *bar; NSButton *main_button, *other_button;
-    NSString *work, *apps, *app, *game, *dll, *problem_log; pid_t running; BOOL stopping, quitting; NSTimer *timer; id activity; NSMutableArray *presses; int shots;
+    NSString *work, *apps, *app, *game, *dll, *problem_log; pid_t running; BOOL stopping, quitting, drawn; NSTimer *timer; id activity; NSMutableArray *presses; int shots;
 }
 // ---- the window: one page, whose words and buttons change
 - (void)say:(NSString *)t text:(NSString *)b main:(NSString *)m action:(SEL)ma other:(NSString *)o action:(SEL)oa {
@@ -89,33 +89,21 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     [self listen];
     if (game) { [self check]; return; }      // it was dropped on the installer's icon
     if (self.installed) { picture.image = [NSWorkspace.sharedWorkspace iconForFile:app]; [self say:@"Caesar IV is installed" text:@"The installer can update it. Your saved games and settings stay, and it doesn't need your copy of the game again." main:@"Update" action:@selector(make:) other:@"Quit" action:@selector(quit:)]; }
-    else [self say:@"Choose your copy of Caesar IV" text:@"This makes a Mac app from your own copy of the game, which is only read. Choose the folder with CaesarIV.exe in it, or drag it here." main:@"Choose Game…" action:@selector(choose:) other:@"Quit" action:@selector(quit:)];
+    else [self say:@"Choose your copy of Caesar IV" text:@"This makes a Mac app from your own copy of the game, which is only read. Choose a disk image or a setup program with the game, or the folder it is installed in. You can also drag it here." main:@"Choose Game…" action:@selector(choose:) other:@"Quit" action:@selector(quit:)];
 }
 - (void)choose:(id)s {
-    NSOpenPanel *p = [NSOpenPanel openPanel]; p.canChooseDirectories = YES; p.prompt = @"Choose"; p.message = @"Choose CaesarIV.exe, or the folder it is in."; NSString *pick = env("INSTALLER_CHOOSE"); if (pick) p.directoryURL = [NSURL fileURLWithPath:pick];      // tests only: where it opens
-    NSMutableArray *t = [@[ UTTypeFolder ] mutableCopy]; UTType *exe = [UTType typeWithFilenameExtension:@"exe"]; if (exe) [t addObject:exe]; p.allowedContentTypes = t;
+    NSOpenPanel *p = [NSOpenPanel openPanel]; p.canChooseDirectories = YES; p.prompt = @"Choose"; p.message = @"Choose a disk image or a setup program with Caesar IV, or the folder it is installed in."; NSString *pick = env("INSTALLER_CHOOSE"); if (pick) p.directoryURL = [NSURL fileURLWithPath:pick];      // tests only: where it opens
+NSMutableArray *t = [@[ UTTypeFolder, UTTypeDiskImage, UTTypeArchive ] mutableCopy]; for (NSString *x in @[ @"exe", @"iso", @"img", @"cdr", @"msi" ]) { UTType *u = [UTType typeWithFilenameExtension:x]; if (u) [t addObject:u]; } p.allowedContentTypes = t;
     [p beginSheetModalForWindow:win completionHandler:^(NSModalResponse r) { if (r == NSModalResponseOK) [self use:p.URLs]; }];
 }
 - (void)chooseDLL:(id)s {
     NSOpenPanel *p = [NSOpenPanel openPanel]; p.prompt = @"Choose"; p.message = @"Choose d3dx9_29.dll."; UTType *t = [UTType typeWithFilenameExtension:@"dll"]; if (t) p.allowedContentTypes = @[ t ];
     [p beginSheetModalForWindow:win completionHandler:^(NSModalResponse r) { if (r == NSModalResponseOK) { self->dll = p.URL.path; [self check]; } }];
 }
-- (NSString *)gameIn:(NSString *)folder {      // the folder with CaesarIV.exe: this one, or one up to three levels down
-    NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:folder] includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:^BOOL(NSURL *u, NSError *x) { return YES; }]; int n = 0;
-    if (exists([folder stringByAppendingPathComponent:@"CaesarIV.exe"])) return folder;
-    for (NSURL *u in e) { if (e.level >= 4) [e skipDescendants]; if ([u.lastPathComponent isEqual:@"CaesarIV.exe"]) return u.path.stringByDeletingLastPathComponent; if (++n > 20000) break; }
-    return nil;
-}
-- (void)use:(NSArray<NSURL *> *)files {
+- (void)use:(NSArray<NSURL *> *)files {      // build.sh finds the game in whatever it is
     if (timer) return;
-    NSString *g = nil, *other = nil;
-    for (NSURL *u in files) {
-        NSString *p = u.path; BOOL dir = NO; [NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&dir];
-        if ([p.lastPathComponent.lowercaseString isEqual:@"d3dx9_29.dll"]) dll = p; else if (dir) { if (!(g = [self gameIn:p])) other = p; } else if ([p.lastPathComponent.lowercaseString isEqual:@"caesariv.exe"]) g = p.stringByDeletingLastPathComponent; else other = p;
-    }
-    if (g) game = g;
-    if (!g && other) { game = nil; [self say:@"That isn't the installed game" text:[NSString stringWithFormat:@"There is no CaesarIV.exe in “%@”. GOG's setup program won't do: install the game with it first, on Windows, and copy the folder it makes to this Mac.", other.lastPathComponent] main:@"Choose Game…" action:@selector(choose:) other:@"Quit" action:@selector(quit:)]; return; }
-    [self check];
+    for (NSURL *u in files) if ([u.lastPathComponent.lowercaseString isEqual:@"d3dx9_29.dll"]) dll = u.path; else game = u.path;
+    if (page.dropped) [self check];
 }
 - (void)check {      // build.sh itself says whether the game is the right one and everything is there
     if (!game && !self.installed) { [self ask]; return; }
@@ -125,8 +113,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     }];
 }
 - (void)make:(id)s {
-    stopping = NO; page.dropped = nil; NSString *art = [game stringByAppendingPathComponent:@"Data/Graphics/interface/backgrounds/splash_1_1.tga"]; NSBitmapImageRep *r = game && exists(art) ? [NSBitmapImageRep imageRepWithData:[NSData dataWithContentsOfFile:art]] : nil;
-    if (r) { NSImage *i = [[NSImage alloc] initWithSize:NSMakeSize(128, 128)]; [i addRepresentation:draw_icon(r, 256)]; picture.image = i; }      // from here on, the game's own icon
+    stopping = NO; drawn = NO; page.dropped = nil; unlink([work stringByAppendingPathComponent:@"work/build/original/game"].fileSystemRepresentation);      // build.sh links the game it found there
     [self say:@"Making Caesar IV" text:@"" main:nil action:nil other:@"Stop" action:@selector(stop:)]; bar.doubleValue = 0; bar.hidden = NO;
     activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Making Caesar IV"]; timer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(progress:) userInfo:nil repeats:YES];
     [self build:@{} then:^(int st) {
@@ -141,8 +128,13 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
 - (void)progress:(id)s {      // each part's share is about what it takes
     NSString *log = self.said; BOOL (^did)(NSString *) = ^BOOL(NSString *w) { return [log containsString:[@"  done " stringByAppendingString:w]]; };
     BOOL found = did(@"finding the game's functions"), lifted = did(@"translating the game to C"), dx = did(@"translating the library d3dx9_29"), compiled = did(@"compiling the game"); double f = 0.02 + 0.15 * found + 0.12 * lifted + 0.32 * dx; NSString *t;
-    if ([log containsString:@"Downloading d3dx9_29.dll"] && !did(@"downloading d3dx9_29.dll")) {
-        double mb = [NSFileManager.defaultManager attributesOfItemAtPath:[work stringByAppendingPathComponent:@"work/build/directx/package"] error:nil].fileSize / 1e6; f = 0.02 * MIN(1, mb / 53); t = [NSString stringWithFormat:mb > 53 ? @"Downloading a file from Microsoft: %.0f MB" : @"Downloading a file from Microsoft: %.0f of 53 MB", mb];
+    NSString *art = [work stringByAppendingPathComponent:@"work/build/original/game/Data/Graphics/interface/backgrounds/splash_1_1.tga"];
+    if (!drawn && exists(art)) {      // from here on, the game's own icon
+        drawn = YES; NSBitmapImageRep *r = [NSBitmapImageRep imageRepWithData:[NSData dataWithContentsOfFile:art]]; NSImage *i = [[NSImage alloc] initWithSize:NSMakeSize(128, 128)]; if (r) { [i addRepresentation:draw_icon(r, 256)]; picture.image = i; }
+    }
+    if ([log containsString:@"Unpacking "] && !did(@"unpacking the game")) { f = 0; t = [NSString stringWithFormat:@"Unpacking %@…", game.lastPathComponent]; }
+    else if ([log containsString:@"Downloading d3dx9_29.dll"] && !did(@"downloading d3dx9_29.dll")) {
+        double mb = [NSFileManager.defaultManager attributesOfItemAtPath:[work stringByAppendingPathComponent:@"work/build/directx/directx_redist.exe"] error:nil].fileSize / 1e6; f = 0.02 * MIN(1, mb / 53); t = [NSString stringWithFormat:mb > 53 ? @"Downloading a file from Microsoft: %.0f MB" : @"Downloading a file from Microsoft: %.0f of 53 MB", mb];
     } else if (!found) t = @"Finding the game's code…"; else if (!lifted) t = @"Translating the game…"; else if (!dx) t = @"Translating its graphics code…";
     else { int c = [self count:"c"], o = MIN([self count:"o"], c); f = 0.61 + (c ? 0.34 * o / c : 0); t = compiled ? @"Putting the app together…" : [NSString stringWithFormat:@"Compiling: %d of %d parts", o, c]; if (compiled) f = 0.96; }
     if (stopping) t = @"Stopping…"; bar.doubleValue = MAX(bar.doubleValue, f); t = [NSString stringWithFormat:@"%@\n\nYou can use the Mac meanwhile.", t];
@@ -156,7 +148,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
     NSString *l = self.said; NSRange r = [l rangeOfString:@"Stopped: " options:NSBackwardsSearch]; BOOL log = !r.length; NSString *t = r.length ? [l substringFromIndex:NSMaxRange(r)] : @"The installer's log says more."; t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     problem_log = @"installer.log"; r = [t rangeOfString:@"work/build/[A-Za-z0-9_]+\\.log" options:NSRegularExpressionSearch]; if (r.length) { log = YES; problem_log = [t substringWithRange:r]; t = [t stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@" The whole log is %@.", problem_log] withString:@""]; }
     t = [[[t substringToIndex:MIN(1, t.length)] uppercaseString] stringByAppendingString:[t substringFromIndex:MIN(1, t.length)]]; [self listen];
-    [self say:@"The installer stopped" text:t main:@"Try Again" action:@selector(again:) other:log ? @"Show Log" : game ? @"Choose Another Folder…" : @"Quit" action:log ? @selector(showLog:) : game ? @selector(choose:) : @selector(quit:)];
+    [self say:@"The installer stopped" text:t main:@"Try Again" action:@selector(again:) other:log ? @"Show Log" : game ? @"Choose Another Copy…" : @"Quit" action:log ? @selector(showLog:) : game ? @selector(choose:) : @selector(quit:)];
 }
 - (void)again:(id)s { [self check]; }
 - (void)showLog:(id)s { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:[work stringByAppendingPathComponent:problem_log]]]; }
@@ -169,7 +161,7 @@ static BOOL exists(NSString *p) { return [NSFileManager.defaultManager fileExist
 - (void)quit:(id)s { [NSApp terminate:nil]; }
 - (void)licences:(id)s { [NSWorkspace.sharedWorkspace openURL:[NSBundle.mainBundle URLForResource:@"Licences" withExtension:@"txt"]]; }
 // ---- the app
-- (void)application:(NSApplication *)a openURLs:(NSArray<NSURL *> *)u { if (page.dropped) [self use:u]; else if (!timer) for (NSURL *f in u) { if ([f.lastPathComponent.lowercaseString isEqual:@"d3dx9_29.dll"]) dll = f.path; else game = [f.lastPathComponent.lowercaseString isEqual:@"caesariv.exe"] ? f.path.stringByDeletingLastPathComponent : [self gameIn:f.path] ?: f.path; } }
+- (void)application:(NSApplication *)a openURLs:(NSArray<NSURL *> *)u { if (!timer) [self use:u]; }      // not while it works on another
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
     if (!timer) return NSTerminateNow;

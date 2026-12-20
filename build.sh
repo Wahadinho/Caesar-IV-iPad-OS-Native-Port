@@ -1,5 +1,6 @@
 #!/bin/bash
 # Makes Caesar IV.app from your own copy of Caesar IV: ./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"
+# The second path is a disk image (.dmg, .iso) or a setup program (.exe) with the game, or the folder it is installed in.
 # The app holds a copy of the game. Once it is there, the first path is enough: after `git pull`, ./build.sh "/where/the/app/is" updates it.
 # It only does what is missing or has changed, and goes on where it stopped. What it makes on the way stays in work/ here; only a Rust you already have
 # gets version 1.100 beside its own. For work on the port, DEV=1 ./build.sh takes the game from original/ here and makes both programs, but no app.
@@ -12,10 +13,12 @@ DYLIB=third_party/mtld3d/windows/target/native/aarch64-apple-darwin/release/libd
 fail() { printf '\nStopped: %s\n' "$1" >&2; [ $BASH_SUBSHELL = 0 ] || kill $$; exit ${2:-1}; }      # in a part that runs beside others, stop those too
 usage='./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"'; where=$1 game=$2 again=${AGAIN:-Run the same command again}
 if [ -z "$DEV" ]; then      # paths as they are seen from where the script was called
-    [ -n "$where" ] || fail "name a folder for the app, and the folder of your Caesar IV: $usage"
+    [ -n "$where" ] || fail "name a folder for the app, and your copy of Caesar IV: $usage"
     [ ! -f "$where/CaesarIV.exe" ] || fail "\"$where\" is the game's own folder. First name a folder for the app, then the game: $usage"
     case $where in /*) ;; *) where=$PWD/$where;; esac
-    [ -z "$game" ] || game=$(cd "$game" 2>/dev/null && pwd -P) || fail "there is no folder \"$2\"."
+    case $game in ""|/*) ;; *) game=$PWD/$game;; esac
+    [ -z "$game" ] || [ -r "$game" ] || fail "there is no \"$2\", or it can't be read."
+    [ ! -d "$game" ] || game=$(cd "$game" && pwd -P)
 fi
 cd "$(dirname "$0")" || exit 1
 if [ -d carried ]; then PY=python3; export PYTHONPATH="$PWD/carried/python" PYTHONDONTWRITEBYTECODE=1; fi
@@ -112,31 +115,72 @@ xcrun clang --version > /dev/null 2>&1 || fail "Apple's command line tools are m
 [ -f work/port/caesar4-mt ] || [ "$(df -k . | awk 'NR == 2 { print $4 }')" -gt 5000000 ] || fail "this needs 5 GB of free disk space."
 for d in /opt/homebrew/opt/rustup/bin "$HOME/.cargo/bin"; do [ -x "$d/rustup" ] && PATH="$d:$PATH"; done
 
-# 2. The game: the copy that is in the app already, or else the folder named
+# 2. The game: the copy that is in the app already, or else what was named: a folder, a disk image or a setup program. The game in the last two goes
+# to work/build/unpacked, where later runs find it again
+exe_in() { find "$1" -maxdepth 5 -type f -iname CaesarIV.exe 2>/dev/null | head -1; }
+setups_in() { find "$1" -maxdepth 2 -type f \( -iname '*.exe' -o -iname '*.msi' \) -size +20M 2>/dev/null | head -5; }      # the game is over 1 GB: smaller ones are something else
+dll_from() {      # <folder>: d3dx9_29.dll out of Microsoft's DirectX package, which setups of games bring along, into work/build/directx
+    local to=work/build/directx p; mkdir -p $to; p=$(find "$1" -maxdepth 4 -type f -iname '*eb2006_d3dx9_29_x86.cab' 2>/dev/null | head -1)
+    if [ -z "$p" ]; then
+        p=$(find "$1" -maxdepth 4 -type f -iname 'directx*redist*.exe' 2>/dev/null | head -1); [ -n "$p" ] || return
+        /usr/bin/tar -xqOf "$p" '*eb2006_d3dx9_29_x86.cab' > $to/x86.cab; p=$to/x86.cab
+    fi
+    /usr/bin/tar -xOf "$p" d3dx9_29.dll > $to/d3dx9_29.dll
+}
+unpack() {      # <setup program or archive> <empty folder>
+    local inno=carried/innoextract; [ -x $inno ] || inno=$(command -v innoextract)
+    if [ -n "$inno" ] && "$inno" --silent --list "$1" > /dev/null 2>&1; then "$inno" --silent --extract --output-dir "$2" "$1"; return; fi
+    /usr/bin/tar -xf "$1" -C "$2" && return      # zip, 7-Zip, cabinet and RAR, also as a program that unpacks itself
+    [ -n "$inno" ] || ! LC_ALL=C grep -qaF 'Inno Setup Setup Data' "$1" || return 3; return 1
+}
+take() {      # <what was named> <how deep we are>: puts the game at work/build/unpacked
+    local to=work/build/unpacking/$2 f m was got=2 list
+    case $(echo "$1" | tr A-Z a-z) in
+    *.dmg|*.iso|*.cdr|*.img)
+        hdiutil info | grep -qF "$1" && was=1      # the player has it open: leave it so
+        m=$(hdiutil attach -nobrowse -readonly -plist "$1" < /dev/null | python3 -c 'import plistlib, sys; print(next(e["mount-point"] for e in plistlib.loads(sys.stdin.buffer.read())["system-entities"] if "mount-point" in e))') || return 1
+        take "$m" $(($2 + 1)); got=$?; [ -n "$was" ] || hdiutil detach "$m" > /dev/null || hdiutil detach -force "$m" > /dev/null; return $got;;
+    esac
+    if [ -d "$1" ]; then dll_from "$1"; f=$(exe_in "$1"); [ -z "$f" ] || { cp -cR "$(dirname "$f")" work/build/unpacked 2>/dev/null || cp -R "$(dirname "$f")/" work/build/unpacked; return; }; to=$1
+    else mkdir -p "$to"; unpack "$1" "$to" || return; dll_from "$to"; f=$(exe_in "$to"); [ -z "$f" ] || { mv "$(dirname "$f")" work/build/unpacked; return; }; fi
+    list=$(setups_in "$to"); [ "$2" -lt 4 ] && [ -n "$list" ] || return 2
+    while IFS= read -r f; do take "$f" $(($2 + 1)); got=$?; [ $got != 0 ] || return 0; done <<< "$list"; return $got
+}
+find_game() {      # turns $game, as it was named, into the folder with CaesarIV.exe
+    local named=$game mark f; case $(echo "$game" | tr A-Z a-z) in */caesariv.exe) game=$(dirname "$game"); return;; esac
+    if [ -d "$game" ]; then f=$(exe_in "$game"); [ -z "$f" ] || { game=$(dirname "$f"); return; }; [ -n "$(setups_in "$game")" ] || fail "there is no Caesar IV in \"$game\"."; fi
+    [ -z "$CHECK" ] || exit 0      # unpacking takes a while: that is for the build itself
+    mark=$(stat -f '%N %z %m' "$named"); game=$PWD/work/build/unpacked; [ "$(cat work/build/unpacked.from 2>/dev/null)" != "$mark" ] || return
+    echo "Unpacking $(basename "$named")."; rm -rf work/build/unpacked work/build/unpacking work/build/unpacked.from; take "$named" 1 2> work/build/unpack.log; f=$?; rm -rf work/build/unpacking
+    [ $f != 3 ] || fail "\"$named\" needs the program innoextract to unpack it. Install that first: brew install innoextract"
+    [ $f = 0 ] || fail "no Caesar IV was found in \"$named\". If it is a setup program, install the game with it on Windows, and name the folder it makes. The whole log is work/build/unpack.log."
+    rm -rf work/build/unpacked/__support      # in GOG's: a setup of .NET for Windows, 232 MB
+    echo "$mark" > work/build/unpacked.from; echo "  done unpacking the game"
+}
 mkdir -p $O; app="$where/Caesar IV.app" inside="$where/Caesar IV.app/Contents/Resources/original"
 id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)
 [ -n "$DEV" ] || [ ! -e "$app/Contents/Info.plist" ] || [ "$id" = io.github.ostoich.caesar4-mac ] || fail "there is another app named Caesar IV.app in \"$where\". Move it or rename it first."
 right() { [ -f "$1" ] && [ "$(md5 -q "$1")" = $2 ]; }
 if [ -n "$DEV" ]; then game=$PWD/original/game dll=$PWD/original/d3dx9_29.dll
 elif [ -f "$inside/game/CaesarIV.exe" ]; then game=$inside/game dll=$inside/d3dx9_29.dll
-elif [ -z "$game" ]; then fail "the game is not in \"$where\" yet. Name the folder of your Caesar IV too: $usage"
-else      # its installer puts d3dx9_29.dll in Windows' own folder: look in the game's folder, then there, on the disk the game is on
+elif [ -z "$game" ]; then fail "the game is not in \"$where\" yet. Name your copy of Caesar IV too: $usage"
+else
+    find_game      # its setup puts d3dx9_29.dll in Windows' own folder: look in the game's folder, then there, on the disk the game is on
     d=$game; for dll in "$DLL" "$d/d3dx9_29.dll" ""; do right "$dll" $D3DX && break; done
     while [ -z "$dll" ] && [ "$d" != / ]; do
         d=$(dirname "$d"); for w in windows/system32 windows/syswow64 Windows/System32 Windows/SysWOW64; do right "$d/$w/d3dx9_29.dll" $D3DX && dll=$d/$w/d3dx9_29.dll && break; done
     done
 fi
 [ -f "$game/CaesarIV.exe" ] || fail "there is no CaesarIV.exe in \"$game\"."
-right "$game/CaesarIV.exe" $EXE || fail "\"$game\" has another version of the game. The port is made for the one GOG sells."
+right "$game/CaesarIV.exe" $EXE || fail "\"$game\" has another edition of the game. The port is made from one exact CaesarIV.exe, that of version 1.2 with 16,093,185 bytes."
 if [ -z "$DEV" ]; then mkdir -p "$where" 2>/dev/null && [ -w "$where" ] || fail "nothing can be written to \"$where\"."; fi
 [ -z "$CHECK" ] || exit 0
 fetch_dll() {      # into work/build/directx. Microsoft's terms don't let us pass the file on for a Mac, so each Mac gets it from them
     local to=work/build/directx part; mkdir -p $to
     for part in "-r 0-52999999" ""; do      # it is in the first 53 of the package's 100 MB; all of it, should that ever change
-        /usr/bin/curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --retry 2 $part -o $to/package \
+        /usr/bin/curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --retry 2 $part -o $to/directx_redist.exe \
             https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe || return 1
-        /usr/bin/tar -xqOf $to/package '*eb2006_d3dx9_29_x86.cab' > $to/x86.cab; /usr/bin/tar -xOf $to/x86.cab d3dx9_29.dll > $to/d3dx9_29.dll
-        right $to/d3dx9_29.dll $D3DX && rm -f $to/package $to/x86.cab && return
+        dll_from $to; right $to/d3dx9_29.dll $D3DX && rm -f $to/directx_redist.exe $to/x86.cab && return
     done; return 1
 }
 if ! right "$dll" $D3DX; then

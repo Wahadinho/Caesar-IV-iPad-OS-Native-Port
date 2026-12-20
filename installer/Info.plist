@@ -9,7 +9,7 @@
 			<key>CFBundleTypeName</key><string>Caesar IV for Windows</string>
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>None</string>
-			<key>LSItemContentTypes</key><array><string>public.folder</string><string>com.microsoft.windows-executable</string></array>
+			<key>LSItemContentTypes</key><array><string>public.folder</string><string>public.disk-image</string><string>public.archive</string><string>com.microsoft.windows-executable</string></array>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key><string>Caesar IV Installer</string>
