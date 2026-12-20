@@ -3,12 +3,14 @@
 # The app holds a copy of the game. Once it is there, the first path is enough: after `git pull`, ./build.sh "/where/the/app/is" updates it.
 # It only does what is missing or has changed, and goes on where it stopped. What it makes on the way stays in work/ here; only a Rust you already have
 # gets version 1.100 beside its own. For work on the port, DEV=1 ./build.sh takes the game from original/ here and makes both programs, but no app.
+# The installer (installer/) runs this too. It has a folder "carried", with all that is downloaded otherwise, and sets CHECK=1 to only look whether
+# everything is there, DLL to a d3dx9_29.dll that isn't beside the game, and AGAIN to its own words for running this again.
 EXE=0b3d2bb92330aa8f974d70bfd4736b1d; D3DX=99f4fc172a5ace36cf00aa7038d23f2c      # the two files the port is made for (MD5)
 PC=third_party/pcrecomp/tools; PY=work/venv/bin/python
 O=work/build/original      # links to the game and to d3dx9_29.dll, which are only read through them
 DYLIB=third_party/mtld3d/windows/target/native/aarch64-apple-darwin/release/libd3d9.dylib
-fail() { printf '\nStopped: %s\n' "$1" >&2; [ $BASH_SUBSHELL = 0 ] || kill $$; exit 1; }      # in a part that runs beside others, stop those too
-usage='./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"'; where=$1 game=$2
+fail() { printf '\nStopped: %s\n' "$1" >&2; [ $BASH_SUBSHELL = 0 ] || kill $$; exit ${2:-1}; }      # in a part that runs beside others, stop those too
+usage='./build.sh "/where/to/put/the/app" "/path/to/Caesar IV"'; where=$1 game=$2 again=${AGAIN:-Run the same command again}
 if [ -z "$DEV" ]; then      # paths as they are seen from where the script was called
     [ -n "$where" ] || fail "name a folder for the app, and the folder of your Caesar IV: $usage"
     [ ! -f "$where/CaesarIV.exe" ] || fail "\"$where\" is the game's own folder. First name a folder for the app, then the game: $usage"
@@ -16,14 +18,18 @@ if [ -z "$DEV" ]; then      # paths as they are seen from where the script was c
     [ -z "$game" ] || game=$(cd "$game" 2>/dev/null && pwd -P) || fail "there is no folder \"$2\"."
 fi
 cd "$(dirname "$0")" || exit 1
+if [ -d carried ]; then PY=python3; export PYTHONPATH="$PWD/carried/python" PYTHONDONTWRITEBYTECODE=1; fi
+version() {      # of pcrecomp, mtld3d or port: the commit, and for port the number of commits
+    if [ -d carried ]; then sed -n "s/^$1 //p" carried/versions; elif [ "$1" = port ]; then git rev-list --count HEAD; else git -C "third_party/$1" rev-parse HEAD; fi
+}
 
 # step <name> <what it does> <its input files> <command...>: runs the command, unless it ended well before with the same inputs
 step() {
     local name=${1:?} what=$2 in=$3 want; shift 3
-    want=$({ declare -f "$1"; echo "$@"; git -C third_party/pcrecomp rev-parse HEAD; cat /dev/null $in; } | md5 -q)
+    want=$({ declare -f "$1"; echo "$@"; version pcrecomp; cat /dev/null $in; } | md5 -q)
     [ "$(cat "work/build/$name" 2>/dev/null)" = "$want" ] && return
     rm -f "work/build/${name:?}"; ( set -e; "$@" ) > "work/build/$name.log" 2>&1
-    if [ $? != 0 ]; then tail -15 "work/build/$name.log"; fail "$what didn't work. The whole log is work/build/$name.log. Run the same command again to go on from here."; fi
+    if [ $? != 0 ]; then tail -15 "work/build/$name.log"; fail "$what didn't work. The whole log is work/build/$name.log. $again to go on from here."; fi
     echo "$want" > "work/build/$name"; echo "  done $what"
 }
 
@@ -70,7 +76,7 @@ side_by_side() { if [ $mem -ge 16 ]; then "$@" & running="$running $!"; else "$@
 build_program() {      # <folder for the objects> <what> <make's arguments>
     local to=$1 what=$2; shift 2
     { compile $to ${1:+-DRECOMP_THREADS} && make -f port/Makefile "$@" -j$cpus; } > work/build/$to.log 2>&1 && ! grep -q '^FAIL' work/build/$to.log ||
-        { grep -A3 'FAIL\|error' work/build/$to.log | head -15; fail "compiling didn't work. The whole log is work/build/$to.log. Run the same command again to go on from here."; }
+        { grep -A3 'FAIL\|error' work/build/$to.log | head -15; fail "compiling didn't work. The whole log is work/build/$to.log. $again to go on from here."; }
     echo "  done $what"
 }
 
@@ -86,9 +92,9 @@ app_files() {
     cp work/port/libd3d9.dylib $t/libd3d9.dylib; install_name_tool -change /usr/lib/libSystem.B.dylib @executable_path/libprogram.dylib $t/libd3d9.dylib
     codesign -f -s - $t/libprogram.dylib $t/libd3d9.dylib; put $t/libprogram.dylib "$to/libprogram.dylib"; put $t/libd3d9.dylib "$to/libd3d9.dylib"; put work/port/caesar4-mt "$to/Caesar IV"
     xcrun clang -arch arm64 -fobjc-arc -framework AppKit -o $t/icon tools/icon.m
-    $t/icon "$game/Data/Graphics/interface/backgrounds/splash_1_1.tga" 128 80 500 $t/icon.iconset; iconutil -c icns -o $t/icon.icns $t/icon.iconset; put $t/icon.icns "$res/Caesar IV.icns"
-    cp port/Info.plist $t/Info.plist; plutil -replace CFBundleVersion -string "$(git rev-list --count HEAD)" $t/Info.plist; put $t/Info.plist "$app/Contents/Info.plist"
-    codesign -f -s - "$app"; touch "$app"
+    $t/icon $t/icon.iconset "$game/Data/Graphics/interface/backgrounds/splash_1_1.tga"; iconutil -c icns -o $t/icon.icns $t/icon.iconset; put $t/icon.icns "$res/Caesar IV.icns"
+    cp port/Info.plist $t/Info.plist; plutil -replace CFBundleVersion -string "$(version port)" $t/Info.plist; put $t/Info.plist "$app/Contents/Info.plist"
+    xattr -dr com.apple.quarantine "$app" || true; codesign -f -s - "$app"; touch "$app"      # a downloaded game's mark would stop the app from opening
 }
 make_app() {
     local old=work/port/user new="$HOME/Library/Application Support/Caesar IV"
@@ -101,38 +107,45 @@ make_app() {
 # 1. What the build needs
 [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || fail "this needs a Mac with Apple silicon."
 xcrun clang --version > /dev/null 2>&1 || fail "Apple's command line tools are missing. Install them with: xcode-select --install"
-git rev-parse --git-dir > /dev/null 2>&1 || fail "this folder was not made with git. Get it with: git clone https://github.com/ostoich/caesar4-mac.git"
+[ -d carried ] || git rev-parse --git-dir > /dev/null 2>&1 || fail "this folder was not made with git. Get it with: git clone https://github.com/ostoich/caesar4-mac.git"
 ! pgrep -f '^work/port/caesar4|/Caesar IV.app/Contents/MacOS/' > /dev/null || fail "the game is running. Quit it first."
 [ -f work/port/caesar4-mt ] || [ "$(df -k . | awk 'NR == 2 { print $4 }')" -gt 5000000 ] || fail "this needs 5 GB of free disk space."
 for d in /opt/homebrew/opt/rustup/bin "$HOME/.cargo/bin"; do [ -x "$d/rustup" ] && PATH="$d:$PATH"; done
 
 # 2. The game: the copy that is in the app already, or else the folder named
 mkdir -p $O; app="$where/Caesar IV.app" inside="$where/Caesar IV.app/Contents/Resources/original"
+id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)
+[ -n "$DEV" ] || [ ! -e "$app/Contents/Info.plist" ] || [ "$id" = io.github.ostoich.caesar4-mac ] || fail "there is another app named Caesar IV.app in \"$where\". Move it or rename it first."
 right() { [ -f "$1" ] && [ "$(md5 -q "$1")" = $2 ]; }
 if [ -n "$DEV" ]; then game=$PWD/original/game dll=$PWD/original/d3dx9_29.dll
 elif [ -f "$inside/game/CaesarIV.exe" ]; then game=$inside/game dll=$inside/d3dx9_29.dll
 elif [ -z "$game" ]; then fail "the game is not in \"$where\" yet. Name the folder of your Caesar IV too: $usage"
 else      # its installer puts d3dx9_29.dll in Windows' own folder: look in the game's folder, then there, on the disk the game is on
-    d=$game; right "$d/d3dx9_29.dll" $D3DX && dll=$d/d3dx9_29.dll
+    d=$game; for dll in "$DLL" "$d/d3dx9_29.dll" ""; do right "$dll" $D3DX && break; done
     while [ -z "$dll" ] && [ "$d" != / ]; do
         d=$(dirname "$d"); for w in windows/system32 windows/syswow64 Windows/System32 Windows/SysWOW64; do right "$d/$w/d3dx9_29.dll" $D3DX && dll=$d/$w/d3dx9_29.dll && break; done
     done
 fi
 [ -f "$game/CaesarIV.exe" ] || fail "there is no CaesarIV.exe in \"$game\"."
 right "$game/CaesarIV.exe" $EXE || fail "\"$game\" has another version of the game. The port is made for the one GOG sells."
-right "$dll" $D3DX || fail "the game also needs Microsoft's d3dx9_29.dll (version 9.11.519.0000, the 32-bit one). Its installer puts that in C:\\Windows\\SysWOW64. Copy it into \"$([ -n "$DEV" ] && echo "$PWD/original" || echo "$game")\" and run this again."
+right "$dll" $D3DX || fail "the game also needs Microsoft's d3dx9_29.dll (version 9.11.519.0000, the 32-bit one). Its installer puts that in C:\\Windows\\SysWOW64. Copy it into \"$([ -n "$DEV" ] && echo "$PWD/original" || echo "$game")\" and run this again." 4
 if [ -z "$DEV" ]; then mkdir -p "$where" 2>/dev/null && [ -w "$where" ] || fail "nothing can be written to \"$where\"."; fi
+[ -z "$CHECK" ] || exit 0
 ln -sfn "$game" $O/game && ln -sfn "$dll" $O/d3dx9_29.dll || fail "the links in $O could not be made."
 
 # 3. The build
 echo "Building what is missing or has changed. Control-C stops it; the same command goes on later."
-trap 'trap "" TERM; kill 0; exit 1' TERM; trap 'trap "" TERM; printf "\nStopped. Run the same command again to go on from here.\n"; kill 0; exit 1' INT
+trap 'trap "" TERM; kill 0; exit 1' TERM; trap 'trap "" TERM; printf "\nStopped. %s to go on from here.\n" "$again"; kill 0; exit 1' INT
 caffeinate -i -w $$ & running= LIBRARIES="granny2 d3dx9_29 mss32 mssmp3 binkw32" cpus=$(sysctl -n hw.ncpu) mem=$(($(sysctl -n hw.memsize) >> 30))
 export JOBS=$((mem * 2 / 3 < cpus ? mem * 2 / 3 : cpus))      # compiling one file takes up to 1.5 GB
-! git submodule status | grep -q '^[-+]' || git submodule --quiet update --init || fail "the projects in third_party could not be fetched."
-$PY -c 'import capstone, pefile' 2>/dev/null || { rm -f work/build/python; step python "installing the Python packages" "" python_tools; }
-[ -f $DYLIB ] || rm -f work/build/graphics
-side_by_side step graphics "building the graphics library" "" graphics "$(git -C third_party/mtld3d rev-parse HEAD)"
+if [ -d carried ]; then
+    mkdir -p "${DYLIB%/*}"; cmp -s carried/libd3d9.dylib $DYLIB || cp carried/libd3d9.dylib $DYLIB || fail "the graphics library could not be copied."
+else
+    ! git submodule status | grep -q '^[-+]' || git submodule --quiet update --init || fail "the projects in third_party could not be fetched."
+    $PY -c 'import capstone, pefile' 2>/dev/null || { rm -f work/build/python; step python "installing the Python packages" "" python_tools; }
+    [ -f $DYLIB ] || rm -f work/build/graphics
+    side_by_side step graphics "building the graphics library" "" graphics "$(version mtld3d)"
+fi
 side_by_side whole_game
 side_by_side one_library $O/d3dx9_29.dll d3dx9_29 51000000
 side_by_side one_library $O/game/granny2.dll granny2 50000000

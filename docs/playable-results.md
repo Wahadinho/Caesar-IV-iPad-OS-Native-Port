@@ -6,7 +6,7 @@ Tested 11 December 2026 on an Apple M4 Max. This covers phase 3 of the plan, "A 
 
 You can start a mission, build, watch people move in, save, and load the save in a fresh start. The saved games that came with the installation load too. One step is still open: comparing the same save with the original game.
 
-Players start `Caesar IV.app`, which `build.sh` makes; from the project's folder, start it with `port/play.sh`.
+Players start `Caesar IV.app`, which the installer or `build.sh` makes; from the project's folder, start it with `port/play.sh`.
 
 ## Results
 
@@ -214,6 +214,33 @@ mkdir -p work/ghidra
 - **Updating:** with the app's folder alone, the game is not copied again; after the app was moved and the port changed, only the changed file was compiled and the program replaced. Newer saves of the app stay.
 - **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. The script says what to do for: no path, a missing folder, one without the game, another version, the game's folder named first, a folder that can't be written to, and no `d3dx9_29.dll`.
 - **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a Mac with 8 or 16 GB of memory, a game folder from a real Windows PC, an Intel Mac, an app in `/Applications`, and the alert the app shows after a crash (its script compiles; nobody has seen it).
+
+## The installer
+
+`Caesar IV Installer.app` (`installer/`) asks for the folder of the player's game, makes `Caesar IV.app` from it on their Mac and puts that in `/Applications`, or in `~/Applications` where the first can't be written to. It is a window around `build.sh`, which does all the work. A ready-made app could never be shared, even without the game's files: its program is the game's own code, translated.
+
+- **What it holds** (`installer/make.sh`): `build.sh`, `tools/`, `port/`, the parts of pcrecomp and mtld3d the build reads, and a folder `carried` with what `build.sh` downloads otherwise: the graphics library, ready-made, and the Python packages. So the player needs only Apple's command line tools, and no internet connection once they are there. The licences of all of it are in its menu (`installer/licences.py`).
+- **What it must not hold:** `make.sh` stops if a file in it is also in `original/`, if there is a Windows program or translated code in it, or if a file names this Mac's folders. The graphics library in `work/port` has the builder's folder names in its messages, so `make.sh` builds its own, without them. The icon has the frame of the app's, around a temple of our own, because the app's icon is cut from a picture in the game. The window shows the real one once the game is chosen.
+- **Where it works:** in a copy of its sources in `~/Library/Caches/Caesar IV Installer`, so that it can go on after a stop. The folder is removed when the app is ready. An update therefore translates and compiles everything again, with the game that is in the app.
+- **`d3dx9_29.dll`:** if it is neither in the game's folder nor in the Windows folder of that disk, the installer asks for the file.
+
+**Signing.** `make.sh` signs ad hoc, and macOS then blocks the downloaded installer until the player allows it in System Settings. To avoid that it needs a "Developer ID Application" certificate from a paid Apple developer account, and Apple's check. Not tried, for want of that certificate:
+
+```sh
+SIGN="Developer ID Application: <name> (<team>)" installer/make.sh
+xcrun notarytool submit "work/installer/Caesar IV Installer.zip" --keychain-profile <profile> --wait
+xcrun stapler staple "work/installer/Caesar IV Installer.app"      # then zip it again
+```
+
+**Tested** on 20 December 2026, with the packed installer opened as Finder does, behind the other windows, with an empty home folder and an Applications folder of its own:
+
+- **A whole install**, from nothing, with the game's folder picked in the file picker. The app it made loaded a city and saved. The player's folder and the installer itself were unchanged afterwards, both signatures whole, and nothing was left in `~/Library/Caches`.
+- **Without a network:** `build.sh` from the installer, with `carried` and the network cut off, made the app.
+- **Stopping** ends every compiler at once; the next start goes on from there.
+- **Updating** replaced the program and kept the game in the app. While the game runs, it says to quit it first.
+- **What it explains:** no command line tools, a folder without the game, another version of the game, another app named `Caesar IV.app`, and no `d3dx9_29.dll`, which it then took from the file it was given.
+- **A downloaded installer's mark** (quarantine) on the parts it carries does not reach the app it makes.
+- **Not tried:** an installer really downloaded, with macOS's block; the Install button for Apple's tools, which would open a window of Apple's; writing to the real `/Applications`; dropping the folder on the window (opening it with the installer was tried); and a Mac other than this one.
 
 ## Frame limit
 

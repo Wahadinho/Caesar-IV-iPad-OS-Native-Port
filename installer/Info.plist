@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Caesar IV for Windows</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>None</string>
+			<key>LSItemContentTypes</key><array><string>public.folder</string><string>com.microsoft.windows-executable</string></array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key><string>Caesar IV Installer</string>
+	<key>CFBundleIconFile</key><string>Installer</string>
+	<key>CFBundleIdentifier</key><string>io.github.ostoich.caesar4-mac.installer</string>
+	<key>CFBundleName</key><string>Caesar IV Installer</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>26.0</string>
+	<key>NSDesktopFolderUsageDescription</key><string>The installer reads your copy of Caesar IV there.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>The installer reads your copy of Caesar IV there.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>The installer reads your copy of Caesar IV there.</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSNetworkVolumesUsageDescription</key><string>The installer reads your copy of Caesar IV there.</string>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>The installer reads your copy of Caesar IV there.</string>
+</dict>
+</plist>
