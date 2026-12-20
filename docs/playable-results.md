@@ -220,7 +220,7 @@ mkdir -p work/ghidra
 - **A crash**, made on purpose: the log has all of its report.
 - **Updating:** with the app's folder alone, the game is not copied again; after the app was moved and the port changed, only the changed file was compiled and the program replaced. Newer saves of the app stay.
 - **Stopping:** Control-C, or a part that fails, stops the parts beside it at once and keeps the finished steps. The script says what to do for: no path, a missing folder, a folder or file without the game, another version, the game's folder named first, a folder that can't be written to, and a `d3dx9_29.dll` that is neither there nor downloadable.
-- **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a Mac with 8 or 16 GB of memory, a game folder from a real Windows PC, an Intel Mac, an app in `/Applications`, and the alert the app shows after a crash (its script compiles; nobody has seen it).
+- **Not tried:** the download of Rust's installer itself (a copy from this Mac stood in for it), a Mac with 8 or 16 GB of memory, a game folder from a real Windows PC, an Intel Mac, and the alert the app shows after a crash (its script compiles; nobody has seen it).
 
 ## The installer
 
@@ -244,7 +244,7 @@ xcrun stapler staple "work/installer/Caesar IV Installer.app"      # then zip it
 
 **Tested** on 20 December 2026, with the packed installer opened as Finder does, behind the other windows, with an empty home folder and an Applications folder of its own:
 
-- **A whole install**, from nothing, with GOG's setup program picked in the file picker, and before that with the game's folder. The app made from the setup program started the first mission and saved, with no settings of an earlier game; the other one loaded a city and saved. The player's copy and the installer itself were unchanged afterwards, both signatures whole, and nothing was left in `~/Library/Caches`.
+- **A whole install**, from nothing, with GOG's setup program picked in the file picker, and before that with the game's folder. The app made from the setup program started the first mission and saved, with no settings of an earlier game; the other one loaded a city and saved. The user then installed it into the real `/Applications` from the same setup program, and it opened in full screen, pixel for pixel. The player's copy and the installer itself were unchanged afterwards, both signatures whole, and nothing was left in `~/Library/Caches`.
 - **Without a network:** with `d3dx9_29.dll` beside the game, `build.sh` from the installer made the app with the network cut off. Without that file, the installer says what is missing; it takes the file from the player, and says so if it is another version.
 - **Disk images and setup programs:** an `.iso`, a `.dmg`, a zip archive that is a program, a setup program inside a `.dmg`, a folder with a setup program, and `CaesarIV.exe` itself. Each app had every game file as in the original, and no image stayed open. A file without the game is refused with a message.
 - **Downloading `d3dx9_29.dll`** from Microsoft, in the installer and with plain `build.sh`: the file is the right one, stopping ends the download too, and with the first part too short on purpose, the script went on to the whole package.
@@ -252,7 +252,7 @@ xcrun stapler staple "work/installer/Caesar IV Installer.app"      # then zip it
 - **Updating** replaced the program and kept the game in the app. While the game runs, it says to quit it first.
 - **What it explains:** no command line tools, a folder without the game, another version of the game, and another app named `Caesar IV.app`.
 - **A downloaded installer's mark** (quarantine) on the parts it carries does not reach the app it makes.
-- **Not tried:** an installer really downloaded, with macOS's block; Apple's window for the command line tools, so also a Mac that really has none; writing to the real `/Applications`; dropping the folder on the window (opening it with the installer was tried); and a Mac other than this one.
+- **Not tried:** an installer really downloaded, with macOS's block; Apple's window for the command line tools, so also a Mac that really has none; dropping the folder on the window (opening it with the installer was tried); and a Mac other than this one.
 
 ## Frame limit
 
