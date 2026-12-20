@@ -114,7 +114,7 @@ right original/game/CaesarIV.exe $EXE || fail "original/game has another version
 
 # 3. The build
 if [ -f work/port/caesar4-mt ]; then echo "Building what is missing or has changed."
-else echo "Building. The first time takes several minutes on a fast Mac and longer on others. Control-C stops it; ./build.sh goes on later."; fi
+else echo "Building. The first time takes about 7 minutes on an M4 Max and longer on other Macs. Control-C stops it; ./build.sh goes on later."; fi
 trap 'trap "" TERM; kill 0; exit 1' TERM; trap 'trap "" TERM; printf "\nStopped. Run ./build.sh again to go on from here.\n"; kill 0; exit 1' INT
 caffeinate -i -w $$ & start=$SECONDS running= LIBRARIES="granny2 d3dx9_29 mss32 mssmp3 binkw32" cpus=$(sysctl -n hw.ncpu) mem=$(($(sysctl -n hw.memsize) >> 30))
 export JOBS=$((mem * 2 / 3 < cpus ? mem * 2 / 3 : cpus))      # compiling one file takes up to 1.5 GB

@@ -22,7 +22,7 @@ cd caesar4-mac
 ./build.sh "/path/to/Caesar IV"
 ```
 
-Without a path, the script asks for it, and you can drag the folder into the Terminal window. The first build takes several minutes on an M4 Max, and longer on slower Macs. You can stop it with Control-C: `./build.sh` goes on from there, and needs no path any more.
+Without a path, the script asks for it, and you can drag the folder into the Terminal window. The first build takes about 7 minutes on an M4 Max, and longer on slower Macs. You can stop it with Control-C: `./build.sh` goes on from there, and needs no path any more.
 
 Whatever else it needs, such as Rust and two Python packages, it downloads into this folder. If you already use rustup, it adds Rust 1.100 to that instead.
 
