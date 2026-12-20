@@ -21,11 +21,31 @@ Open the app. **Save before you quit with Command-Q: it doesn't ask.**
 
 - **Trackpad:** slide two fingers to move the map, pinch to zoom, twist to turn, hold Option and slide to tilt.
 - **Keys, gestures and the game's size:** Caesar IV > Settings.
-- **Saved games:** Caesar IV > Show Saved Games in Finder. Saves from Windows go there too.
+
+## Saved games
+
+Caesar IV > Show Saved Games in Finder opens the folder they are in:
+
+```
+~/Library/Application Support/Caesar IV/game/Data/Saved Games
+```
+
+To go on with a city from Windows, copy its `.c4s` file there. On the PC it is in `Data\Saved Games` in the game's folder.
 
 ## Update
 
 Quit the game, download the new installer and choose Update. Your saves and settings stay.
+
+## Uninstall
+
+1. Quit the game, and move Caesar IV and the installer to the Trash. Your saves and settings stay, for a later install.
+2. To remove those too, copy any saves you want to keep, then paste this into Terminal. **It deletes your saved games for good.**
+
+```sh
+rm -rf ~/Library/"Application Support/Caesar IV" ~/Library/Caches/"Caesar IV" ~/Library/Caches/"Caesar IV Installer" ~/Library/Logs/"Caesar IV.log" ~/Library/Preferences/io.github.ostoich.caesar4-mac.plist ~/Library/Preferences/io.github.ostoich.caesar4-mac.installer.plist
+```
+
+Apple's command line tools stay, because other programs may use them. If nothing else does, delete the folder `/Library/Developer/CommandLineTools`.
 
 ## Build it yourself
 
