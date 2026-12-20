@@ -129,7 +129,7 @@ int port_screen_w, port_screen_h;
 static double scale(void); static void fit_window(void); static void keep_full(int on); static int in_full_screen(void); static int tests_windowed(void);
 // screen.m: the screen's own sizes, the one that fills it in full screen, and the game's own settings
 NSScreen *port_game_screen(void); double port_pixels_per_point(NSScreen *s); void port_screen_panel(int *w, int *h); int port_screen_sizes(int (*out)[2], int max); void port_best_size(int *w, int *h); void port_full_screen_seen(NSSize points);
-int port_game_setting(const char *name, int *v); int port_set_game_setting(const char *name, int v); void port_game_size_now(int *w, int *h); void port_game_size_default(int *w, int *h);
+int port_game_setting(const char *name, int *v); int port_set_game_setting(const char *name, int v); void port_game_size_now(int *w, int *h); void port_game_size_default(int *w, int *h); void port_start_settings(const char *user);
 @interface GameView : NSView @end
 @implementation GameView
 - (BOOL)isFlipped { return YES; }
@@ -501,6 +501,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof theirs / sizeof *theirs; i++) win32hle_register(theirs[i]);
     port_d3d_init(); port_xml_init(); port_script_init(); hle_dsound_register_com(); eh32_standalone_init();
     hle_set_drive('c', "original"); mkdir(user_folder, 0755); hle_set_overlay("original", user_folder);   // the game's own files are never written
+    port_start_settings(user_folder);
     char cwd[1024]; realpath("original/game", cwd); char args[500] = "\"C:\\game\\CaesarIV.exe\""; for (int i = 1; i < argc; i++) strlcat(args, " ", sizeof args), strlcat(args, argv[i], sizeof args);
     hle_set_command_line(strdup(args)); hle_set_screen_size(port_screen_w, port_screen_h); hle_set_pump_hook(pump); hle_on_exit = on_exit_; hle_mark_main_thread();
     mach_enter();
