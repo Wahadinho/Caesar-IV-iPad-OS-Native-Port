@@ -1,3 +1,4 @@
+#include <mach/mach.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
@@ -271,11 +272,27 @@ uint64_t port_input_ns;
 static uint32_t win_h;
 static int closing;
 
-double port_frame_limit(void) { return 60.0; }
+int c4_fps_cap_setting(void) {
+    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:@"c4_fps_cap"];
+    return (v == 30 || v == 40 || v == 60) ? (int)v : 60;
+}
+void c4_save_fps_cap_setting(int v) {
+    if (v != 30 && v != 40 && v != 60) v = 60;
+    [NSUserDefaults.standardUserDefaults setInteger:v forKey:@"c4_fps_cap"];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+int c4_debug_log_setting(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"c4_debug_log"] ? 1 : 0;
+}
+void c4_save_debug_log_setting(int on) {
+    [NSUserDefaults.standardUserDefaults setBool:(on != 0) forKey:@"c4_debug_log"];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+double port_frame_limit(void) { return (double)c4_fps_cap_setting(); }
 double port_rest_rate(void) { return 5.0; }
 int port_think_rate(void) { return 30; }
 int port_trackpad_on(void) { return 1; }
-int port_battery30_on(void) { return 0; }
+int port_battery30_on(void) { return c4_fps_cap_setting() > 30 ? 1 : 0; }
 int port_full_screen_state(int *can) { *can = 1; return 1; }
 unsigned port_vk_of(unsigned keycode) { (void)keycode; return 0; }
 void port_mac_action(const char *name) { (void)name; }
@@ -984,7 +1001,67 @@ return NO;
 void *port_view(uint32_t hwnd) { win_h = hwnd; return (__bridge void *)g_view; }
 double port_refresh(void) { NSInteger r = UIScreen.mainScreen.maximumFramesPerSecond; return r > 0 ? (double)r : 60.0; }
 
+
+static void c4_perf_tick(void) {
+    if (!c4_debug_log_setting()) return;
+    static double lastTick = 0.0, lastReport = 0.0, maxDt = 0.0;
+    static int ticks = 0, spikes = 0;
+    double now = CACurrentMediaTime();
+    if (lastTick > 0.0) {
+        double dt = (now - lastTick) * 1000.0;
+        if (dt > maxDt) maxDt = dt;
+        if (dt > 35.0) spikes++;
+    }
+    lastTick = now;
+    ticks++;
+    if (lastReport == 0.0) { lastReport = now; return; }
+    double elapsed = now - lastReport;
+    if (elapsed < 5.0) return;
+
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t vmCnt = TASK_VM_INFO_COUNT;
+    double ramMB = 0.0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &vmCnt) == KERN_SUCCESS) {
+        ramMB = (double)vm.phys_footprint / (1024.0 * 1024.0);
+    }
+
+    static const char *thermNames[] = { "Nominal", "Fair", "Serious", "Critical" };
+    NSInteger ts = (NSInteger)NSProcessInfo.processInfo.thermalState;
+    const char *therm = (ts >= 0 && ts <= 3) ? thermNames[ts] : "Unknown";
+
+    thread_act_array_t threads = NULL;
+    mach_msg_type_number_t tCount = 0;
+    double totalCpu = 0.0;
+    char topBuf[512] = "";
+    size_t pos = 0;
+    if (task_threads(mach_task_self(), &threads, &tCount) == KERN_SUCCESS) {
+        for (mach_msg_type_number_t i = 0; i < tCount; i++) {
+            thread_extended_info_data_t ti;
+            mach_msg_type_number_t tiCnt = THREAD_EXTENDED_INFO_COUNT;
+            if (thread_info(threads[i], THREAD_EXTENDED_INFO, (thread_info_t)&ti, &tiCnt) == KERN_SUCCESS) {
+                double pct = (double)ti.pth_cpu_usage / 10.0;
+                totalCpu += pct;
+                if (pct >= 3.0 && pos + 64 < sizeof(topBuf)) {
+                    const char *name = ti.pth_name[0] ? ti.pth_name : (i == 0 ? "main" : "worker");
+                    pos += (size_t)snprintf(topBuf + pos, sizeof(topBuf) - pos, "%s:%.1f%%(p%d) ", name, pct, ti.pth_curpri);
+                }
+            }
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)threads, tCount * sizeof(thread_t));
+    }
+
+    fprintf(stderr, "[PERF] %.1fs | RAM=%.1fMB | Thermal=%s | workers=%d | pump=%.1fHz max_dt=%.1fms spikes(>35ms)=%d | CPU=%.1f%% (%u thr) | %s\n",
+            elapsed, ramMB, therm, port_worker_cap(), (double)ticks / elapsed, maxDt, spikes, totalCpu, (unsigned)tCount, topBuf);
+
+    lastReport = now;
+    ticks = 0;
+    spikes = 0;
+    maxDt = 0.0;
+}
+
 static void pump(void) {
+    c4_perf_tick();
     if (!pthread_main_np()) return;
     @autoreleasepool { while (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource) {} }
 
@@ -1043,9 +1120,43 @@ static void start_game_engine(void) {
     [fm createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:@(user_folder) withIntermediateDirectories:YES attributes:nil error:nil];
 
-    NSString *logPath = [docs stringByAppendingPathComponent:@"caesar4_ios.log"];
-    freopen(logPath.fileSystemRepresentation, "w", stderr);
-    setvbuf(stderr, 0, _IOLBF, 0); dup2(2, 1); logf_ = fopen(logPath.fileSystemRepresentation, "a");
+    if (c4_debug_log_setting()) {
+        NSString *logPath = [docs stringByAppendingPathComponent:@"caesar4_ios.log"];
+        freopen(logPath.fileSystemRepresentation, "w", stderr);
+        setvbuf(stderr, 0, _IOLBF, 0); dup2(2, 1); logf_ = fopen(logPath.fileSystemRepresentation, "a");
+    } else {
+        freopen("/dev/null", "w", stderr);
+        dup2(2, 1); logf_ = NULL;
+    }
+    setenv("C4_CACHE_DIR", caches.fileSystemRepresentation, 1);
+    NSString *cacheShader = [caches stringByAppendingPathComponent:@"mtld3d_shaders.bin"];
+    NSString *bundleShader = [[NSBundle mainBundle] pathForResource:@"mtld3d_shaders" ofType:@"bin"];
+    if (bundleShader && ![fm fileExistsAtPath:cacheShader]) {
+        [fm copyItemAtPath:bundleShader toPath:cacheShader error:nil];
+    }
+    if (c4_debug_log_setting() && [fm fileExistsAtPath:cacheShader]) {
+        NSString *exportShader = [docs stringByAppendingPathComponent:@"mtld3d_shaders.bin"];
+        [fm removeItemAtPath:exportShader error:nil];
+        [fm copyItemAtPath:cacheShader toPath:exportShader error:nil];
+    }
+
+    unsigned long long physMB = NSProcessInfo.processInfo.physicalMemory / (1024ULL * 1024ULL);
+    int vramBudget = 1024, vbibCap = 192, pageboxCap = 48;
+    if (physMB <= 4608) {
+        vramBudget = 768;  vbibCap = 128; pageboxCap = 32;
+    } else if (physMB <= 6656) {
+        vramBudget = 1024; vbibCap = 192; pageboxCap = 48;
+    } else if (physMB <= 9216) {
+        vramBudget = 1536; vbibCap = 256; pageboxCap = 64;
+    } else {
+        vramBudget = 2048; vbibCap = 384; pageboxCap = 96;
+    }
+
+    char mtlCfg[320];
+    snprintf(mtlCfg, sizeof(mtlCfg),
+             "memory.vramBudgetMB=%d;memory.vbibRetentionCapMB=%d;memory.pageboxPoolCapMB=%d;present.maxFps=%d",
+             vramBudget, vbibCap, pageboxCap, c4_fps_cap_setting());
+    setenv("MTLD3D_CONFIG", mtlCfg, 1);
 
 
 

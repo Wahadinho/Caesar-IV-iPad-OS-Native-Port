@@ -9,6 +9,11 @@ extern void c4_save_size_v3(int w, int h);
 extern int c4_msaa_setting(void);
 extern int c4_msaa_supported(int value);
 extern void c4_save_msaa_setting(int value);
+extern int c4_fps_cap_setting(void);
+extern void c4_save_fps_cap_setting(int value);
+extern int c4_debug_log_setting(void);
+extern void c4_save_debug_log_setting(int on);
+
 
 
 @interface C4LauncherVC : UIViewController <UIDocumentPickerDelegate>
@@ -31,6 +36,10 @@ extern void c4_save_msaa_setting(int value);
 @property (nonatomic, strong) UILabel *msaaDetailLabel;
 
 @property (nonatomic, strong) UISegmentedControl *msaaControl;
+@property (nonatomic, strong) UISegmentedControl *fpsControl;
+@property (nonatomic, strong) UILabel *fpsDetailLabel;
+@property (nonatomic, strong) UISegmentedControl *debugLogControl;
+
 
 @property (nonatomic, strong) NSArray<NSValue *> *resolutionModes;
 
@@ -193,6 +202,21 @@ static void normalize_game_folder(NSString *gameDir) {
         [NSString stringWithFormat:@"%dx multisampling", value];
 }
 
+- (void)onFPSChanged:(UISegmentedControl *)control {
+    static const int values[] = { 30, 40, 60 };
+    NSInteger idx = control.selectedSegmentIndex;
+    if (idx < 0 || idx >= 3) return;
+    int v = values[idx];
+    c4_save_fps_cap_setting(v);
+    self.fpsDetailLabel.text =
+        v == 30 ? @"Locked 30 FPS (coolest)" :
+        [NSString stringWithFormat:@"%d FPS cap (idle 30 FPS)", v];
+}
+
+- (void)onDebugLogChanged:(UISegmentedControl *)control {
+    c4_save_debug_log_setting(control.selectedSegmentIndex == 1 ? 1 : 0);
+}
+
 - (UIView *)makeGraphicsPanel {
     CGFloat s = self.uiScale;
     CGFloat pad = round(13.0 * s);
@@ -352,6 +376,62 @@ static void normalize_game_folder(NSString *gameDir) {
         currentMSAA == 0 ? @"Multisampling disabled" :
         [NSString stringWithFormat:@"%dx multisampling", currentMSAA];
     [stack addArrangedSubview:self.msaaDetailLabel];
+
+    [stack addArrangedSubview:
+        makeLabel(@"FRAME LIMIT (FPS)", 10.0, gold, UIFontWeightBold)];
+
+    self.fpsControl =
+        [[UISegmentedControl alloc] initWithItems:@[@"30", @"40", @"60"]];
+    self.fpsControl.selectedSegmentTintColor =
+        [UIColor colorWithRed:0.43 green:0.29 blue:0.12 alpha:1.0];
+    [self.fpsControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: pale,
+        NSFontAttributeName:
+            [UIFont systemFontOfSize:round(10.0 * s) weight:UIFontWeightSemibold]
+    } forState:UIControlStateNormal];
+    [self.fpsControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+        NSFontAttributeName:
+            [UIFont systemFontOfSize:round(10.0 * s) weight:UIFontWeightBold]
+    } forState:UIControlStateSelected];
+
+    int fpsVal = c4_fps_cap_setting();
+    self.fpsControl.selectedSegmentIndex = (fpsVal == 30) ? 0 : (fpsVal == 40) ? 1 : 2;
+    [self.fpsControl addTarget:self
+        action:@selector(onFPSChanged:)
+        forControlEvents:UIControlEventValueChanged];
+    [stack addArrangedSubview:self.fpsControl];
+
+    self.fpsDetailLabel = makeLabel(
+        fpsVal == 30 ? @"Locked 30 FPS (coolest)" :
+        [NSString stringWithFormat:@"%d FPS cap (idle 30 FPS)", fpsVal],
+        9.5, pale, UIFontWeightRegular);
+    self.fpsDetailLabel.textAlignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:self.fpsDetailLabel];
+
+    [stack addArrangedSubview:
+        makeLabel(@"DEBUG LOG", 10.0, gold, UIFontWeightBold)];
+
+    self.debugLogControl =
+        [[UISegmentedControl alloc] initWithItems:@[@"Off", @"On"]];
+    self.debugLogControl.selectedSegmentTintColor =
+        [UIColor colorWithRed:0.43 green:0.29 blue:0.12 alpha:1.0];
+    [self.debugLogControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: pale,
+        NSFontAttributeName:
+            [UIFont systemFontOfSize:round(10.0 * s) weight:UIFontWeightSemibold]
+    } forState:UIControlStateNormal];
+    [self.debugLogControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+        NSFontAttributeName:
+            [UIFont systemFontOfSize:round(10.0 * s) weight:UIFontWeightBold]
+    } forState:UIControlStateSelected];
+
+    self.debugLogControl.selectedSegmentIndex = c4_debug_log_setting() ? 1 : 0;
+    [self.debugLogControl addTarget:self
+        action:@selector(onDebugLogChanged:)
+        forControlEvents:UIControlEventValueChanged];
+    [stack addArrangedSubview:self.debugLogControl];
 
     return box;
 }

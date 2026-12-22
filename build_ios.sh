@@ -93,3 +93,5 @@ fi
 (cd work/ios && zip -qr ../../Caesar_IV_Lite_iPadOS_v1.0.0.ipa Payload)
 ls -lh Caesar_IV_Lite_iPadOS_v1.0.0.ipa
 echo "USPEH! Caesar_IV_Lite_iPadOS_v1.0.0.ipa je spreman za instalaciju na iPad!"
+
+[ -f mtld3d_shaders.bin ] && cp -f mtld3d_shaders.bin "$APP/"
