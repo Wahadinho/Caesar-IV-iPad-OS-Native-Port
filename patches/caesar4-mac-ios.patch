@@ -1,0 +1,156 @@
+diff --git a/port/d3d9.c b/port/d3d9.c
+index 6a9f3b6..4bffe40 100644
+--- a/port/d3d9.c
++++ b/port/d3d9.c
+@@ -7,6 +7,8 @@
+ #include <mach/mach.h>
+ #include <mach/mach_vm.h>
+ #include "port.h"
++
++extern int c4_msaa_setting(void);
+ void *Direct3DCreate9(uint32_t sdk);
+ int32_t mtld3d_set_lock_memory_source(void *(*reserve)(void *, size_t, size_t), void *user);
+ void *port_view(uint32_t hwnd);
+@@ -301,7 +303,7 @@ static void m_surf_GetContainer(void) { container(S_surf_GetContainer); }
+ static void m_vol_GetContainer(void) { container(S_vol_GetContainer); }
+ 
+ // ---- Lock: the pointers come from guest memory (reserve below), so they only lose their upper half
+-static uint32_t guest_ptr(void *p) { uint64_t g = (uint64_t)p - RECOMP_MEM_BASE; if (p && g >> 32) hle_fatal("Lock returned %p, outside guest memory", p); return p ? (uint32_t)g : 0; }
++static uint32_t guest_ptr(void *p) { uint64_t g = (uint64_t)(uintptr_t)p - (uint64_t)(uintptr_t)g_mem_base; if (p && g >> 32) hle_fatal("Lock returned %p, outside guest memory", p); return p ? (uint32_t)g : 0; }
+ typedef struct { int32_t pitch; void *bits; } hrect; typedef struct { int32_t row, slice; void *bits; } hbox;
+ static void put_rect(uint32_t g, uint32_t r, hrect *l) { if (g && (int32_t)r >= 0) MEM32(g) = (uint32_t)l->pitch, MEM32(g + 4) = guest_ptr(l->bits); else if (g) MEM32(g) = MEM32(g + 4) = 0; }
+ static void put_box(uint32_t g, uint32_t r, hbox *l) { if (g && (int32_t)r >= 0) MEM32(g) = (uint32_t)l->row, MEM32(g + 4) = (uint32_t)l->slice, MEM32(g + 8) = guest_ptr(l->bits); }
+@@ -319,6 +321,21 @@ static void m_surf_ReleaseDC(void) { RET(0x8876086Cu, 2); }
+ // ---- devices: the window handle is an NSView on the other side, and the picture is always in a window
+ typedef struct { uint32_t w, h, fmt, count, ms, msq, swap, pad; void *wnd; uint32_t windowed, autods, dsfmt, flags, hz, interval; } hpp;
+ static uint32_t last_hwnd, asked_windowed = 1, asked_hz;
++
++static void apply_launcher_msaa(hpp *p, const char *where) {
++    uint32_t requested = p->ms;
++    uint32_t requested_quality = p->msq;
++    int selected = c4_msaa_setting();
++
++    if (selected != 0 && selected != 2 &&
++        selected != 4 && selected != 8) selected = 2;
++
++    p->ms = (uint32_t)selected;
++    p->msq = 0;
++
++    port_log("MSAA launcher override (%s): game=%u/%u launcher=%u/0",
++             where, requested, requested_quality, p->ms);
++}
+ void port_fullscreen(int on);
+ static void pp_in(uint32_t g, hpp *p, uint32_t hwnd) {
+     memset(p, 0, sizeof *p); for (int i = 0; i < 7; i++) (&p->w)[i] = MEM32(g + 4 * i);
+@@ -332,7 +349,7 @@ static void pp_in(uint32_t g, hpp *p, uint32_t hwnd) {
+ }
+ static void pp_out(uint32_t g, hpp *p) { for (int i = 0; i < 7; i++) MEM32(g + 4 * i) = (&p->w)[i]; MEM32(g + 28) = last_hwnd; MEM32(g + 32) = asked_windowed; MEM32(g + 36) = p->autods; MEM32(g + 40) = p->dsfmt; MEM32(g + 44) = p->flags; MEM32(g + 48) = asked_hz; MEM32(g + 52) = p->interval; }
+ static void m_d3d_CreateDevice(void) {                   // (adapter, type, focus window, flags, &pp, &out)
+-    void *h = this_host(), *o = NULL; hpp p; pp_in(A32(5), &p, A32(3));
++    void *h = this_host(), *o = NULL; hpp p; pp_in(A32(5), &p, A32(3)); apply_launcher_msaa(&p, "CreateDevice");
+     uint32_t r = ((uint32_t (*)(void *, uint32_t, uint32_t, void *, uint32_t, hpp *, void **))VT(h, S_d3d_CreateDevice))(h, A32(1), A32(2), p.wnd, A32(4), &p, &o);
+     port_log("CreateDevice(flags %X) -> %08X", A32(4), r); pp_out(A32(5), &p); if (A32(6)) MEM32(A32(6)) = (int32_t)r < 0 ? 0 : wrap(o, K_dev); RET(r, 7);
+ }
+@@ -346,13 +363,13 @@ static void m_d3d_GetAdapterModeCount(void) { int s[96][2]; RET(!A32(1) && liste
+ static void m_d3d_EnumAdapterModes(void) {               // (adapter, format, mode, &D3DDISPLAYMODE)
+     int s[96][2], n = port_screen_sizes(s, 96); uint32_t i = A32(3), p = A32(4);
+     if (A32(1) || !listed_format(A32(2)) || i >= (uint32_t)n || !p) RET(0x8876086Cu, 5);
+-    MEM32(p) = (uint32_t)s[i][0], MEM32(p + 4) = (uint32_t)s[i][1], MEM32(p + 8) = (uint32_t)port_screen_hz(), MEM32(p + 12) = A32(2); RET(0, 5);
++    /* C4_DIAG_LOG */ port_log("EnumMode fmt=%u i=%u -> %dx%d", A32(2), i, s[i][0], s[i][1]); MEM32(p) = (uint32_t)s[i][0], MEM32(p + 4) = (uint32_t)s[i][1], MEM32(p + 8) = (uint32_t)port_screen_hz(), MEM32(p + 12) = A32(2); RET(0, 5);
+ }
+ static void m_d3d_GetAdapterDisplayMode(void) {          // (adapter, &D3DDISPLAYMODE): the panel, as the desktop's mode
+     uint32_t p = A32(2); int w, h; if (A32(1) || !p) RET(0x8876086Cu, 3);
+     port_screen_panel(&w, &h); MEM32(p) = (uint32_t)w, MEM32(p + 4) = (uint32_t)h, MEM32(p + 8) = (uint32_t)port_screen_hz(), MEM32(p + 12) = 22; RET(0, 3);
+ }
+-static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
++static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); apply_launcher_msaa(&p, "Reset"); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
+ // The game draws as fast as it can, so we hold it to 60 frames a second, or to 30 on battery when the player's setting asks for it and the camera stands still.
+ // A slower display sets its own pace; we also hold to it when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none
+ // Rest: in a city, with the game paused, the camera still and no input for a second, the picture doesn't change (Roma et Nero
+diff --git a/port/hotkeys.c b/port/hotkeys.c
+index c50fa19..fc9d361 100644
+--- a/port/hotkeys.c
++++ b/port/hotkeys.c
+@@ -516,6 +516,16 @@ static int why_not(uint32_t form, uint32_t c) {        // what a player could cl
+     return derives(c, ".?AVUICheckBox@@") && MEM8(c + CHECKBOX_OFF) ? 'l' : 0;
+ }
+ static uint32_t build_tool(uint32_t *type) { uint32_t mgr = MEM32(MANAGER), t = mgr ? MEM32(mgr + MGR_TOOL) : 0; *type = t ? MEM32(t + TOOL_TYPE) : 0; return t; }
++
++int port_build_tool_kind(void) {
++    uint32_t type = 0;
++    uint32_t tool = build_tool(&type);
++    char name[128];
++    class_of(tool, name, sizeof name);
++    if (!strcmp(name, "TUpdateStateBuild")) return 1;
++    if (!strcmp(name, "TUpdateStateBuildRoad")) return 2;
++    return 0;
++}
+ struct seen { uint32_t front, tool, type, panel[3], overlay, shown; };    // TRACE=hotkeys: what the trace follows
+ static void see(struct seen *s) {
+     uint32_t holder = MEM32(OVERLAYS), o = holder ? MEM32(holder) : 0;
+@@ -806,6 +816,40 @@ int port_hotkeys_pane(struct port_key_row *out, int max) {      // the rows: a g
+     free(placed); return n;
+ }
+ int port_hotkeys_ready(void) { return known && on >= 0; }
++
++
++
++
++int port_game_typing(void) {
++    static uint32_t last_form = UINT32_MAX;
++    static uint32_t last_focus = UINT32_MAX;
++    static int last_active = -1;
++
++    if (!pthread_main_np()) return 0;
++
++    uint32_t form = known ? front_form() : 0;
++    uint32_t focused = form ? MEM32(form + FORM_FOCUS) : 0;
++
++    char focused_class[128] = "";
++    if (focused) class_of(focused, focused_class, sizeof focused_class);
++
++    int active = known && focused &&
++        strcmp(focused_class, "UIEditBox") == 0;
++
++    if (form != last_form || focused != last_focus ||
++        active != last_active) {
++        port_log("[C4_TYPING] form=%08X number=%u focus=%08X class=%s active=%d",
++            form, form ? MEM32(form + FORM_NUMBER) : 0,
++            focused, focused_class, active);
++
++        last_form = form;
++        last_focus = focused;
++        last_active = active;
++    }
++
++    return active;
++}
++
+ int port_hotkeys_enabled(void) { return on == 1; }
+ static int shares_screen(const struct action *a, const struct action *b) {     // a key of one would hide the other's
+     if (a->route == 'O' || b->route == 'O') return 1;
+diff --git a/port/port.h b/port/port.h
+index 522a5d4..ab245d3 100644
+--- a/port/port.h
++++ b/port/port.h
+@@ -56,7 +56,7 @@ void port_unimplemented(const char *name); void port_backtrace(void);
+ int  port_trace(const char *topic);           // TRACE=topic,topic... or TRACE=all
+ uint32_t port_call_this(uint32_t fn, uint32_t self, int n, const uint32_t *a);   // screen.m: a __thiscall into the game; the callee pops
+ // hotkeys.c: the key map in CaesarIV.ini, and the game's own key table rewritten from it (docs/hotkeys-plan.md)
+-void port_hotkeys_init(void), port_hotkeys_frame(void); int port_store_text(const char *name, char *out, size_t n); void port_store_set_text(const char *name, const char *value);
++void port_hotkeys_init(void), port_hotkeys_frame(void); int port_build_tool_kind(void); int port_game_typing(void); int port_store_text(const char *name, char *out, size_t n); void port_store_set_text(const char *name, const char *value);
+ int port_hotkeys_bind(const char *action, const char *keys);      // "PauseGame", "K, Pause": into CaesarIV.ini and the game's table
+ int port_hotkeys_key(int down, unsigned vk, int repeat);            // main.m's pump, before the game sees a key: 1 if it is bound to the port's own handling (routes P and C)
+ int port_hotkeys_do(const char *action, int down);                  // INPUT's "do": an action as its key would run it
+diff --git a/third_party/mtld3d b/third_party/mtld3d
+--- a/third_party/mtld3d
++++ b/third_party/mtld3d
+@@ -1 +1 @@
+-Subproject commit e5d512469e9a4f261772954fd28070150b80d6d9
++Subproject commit e5d512469e9a4f261772954fd28070150b80d6d9-dirty
+diff --git a/third_party/pcrecomp b/third_party/pcrecomp
+--- a/third_party/pcrecomp
++++ b/third_party/pcrecomp
+@@ -1 +1 @@
+-Subproject commit a23ba8b9f765946714590b475222050608df9bfa
++Subproject commit a23ba8b9f765946714590b475222050608df9bfa-dirty

@@ -1,0 +1,6 @@
+.DS_Store
+*.ipa
+*.bak
+*.bak*
+work/
+original/

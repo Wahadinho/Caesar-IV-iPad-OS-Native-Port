@@ -1,0 +1,109 @@
+diff --git a/runtime/win32hle/dinput.c b/runtime/win32hle/dinput.c
+index 3c81ef1..cd0ce38 100644
+--- a/runtime/win32hle/dinput.c
++++ b/runtime/win32hle/dinput.c
+@@ -231,6 +231,11 @@ static void dv_GetDeviceState(void) {                    /* (this, size, data) *
+         uint8_t b[3];
+         axes(d, &x, &y);
+         buttons(b);
++        static unsigned mouse_state_reads;
++        ++mouse_state_reads;
++        if (trace() && (b[0] || mouse_state_reads % 120u == 1u))
++            fprintf(stderr, "[dinput] GetDeviceState mouse: buttons=%02X,%02X,%02X reads=%u\n",
++                    b[0], b[1], b[2], mouse_state_reads);
+         int z = hle_input_wheel_total();
+         if (n >= 12) {
+             MEM32(p) = (uint32_t)(d->absolute ? x : x - d->last_x);
+diff --git a/runtime/win32hle/user32.c b/runtime/win32hle/user32.c
+index 4a41cb6..235cb31 100644
+--- a/runtime/win32hle/user32.c
++++ b/runtime/win32hle/user32.c
+@@ -186,6 +186,15 @@ static uint32_t call_proc(uint32_t proc, uint32_t h, uint32_t m, uint32_t w, uin
+     if (!proc) return 0;
+     if (g_msgtrace < 0) g_msgtrace = getenv("HLE_MSGTRACE") != NULL;
+     win_t *x = g_msgtrace ? W(h) : NULL;
++    /* C4_MOUSEMOVE_TRACE: sampled coordinates for the main game window */
++    if (x && m == WM_MOUSEMOVE && !strcmp(g_cls[x->cls].name, "Tilted Mill")) {
++        static unsigned move_trace_count;
++        if ((++move_trace_count % 20u) == 1u)
++            fprintf(stderr, "[mousemove] %05X %s#%u w=%08X l=%08X x=%d y=%d\n",
++                    h, g_cls[x->cls].name, x->id, w, l,
++                    (int)(int16_t)(l & 0xFFFFu), (int)(int16_t)(l >> 16));
++    }
++
+     if (x && m != WM_MOUSEMOVE && m != 0x0084u && m != 0x0020u)
+         fprintf(stderr, "[msg] %05X %s#%u <- %04X %08X %08X\n", h, g_cls[x->cls].name, x->id, m, w, l);
+     uint32_t a[4] = { h, m, w, l };
+@@ -319,6 +328,9 @@ static int add_class(const char *name, uint32_t proc, uint32_t style, uint32_t e
+     if (i < 0) { if (g_ncls >= MAX_CLASSES) return -1; i = g_ncls++; }
+     snprintf(g_cls[i].name, sizeof g_cls[i].name, "%s", name);
+     g_cls[i].proc = proc, g_cls[i].style = style, g_cls[i].extra = extra, g_cls[i].hinst = hinst, g_cls[i].kind = kind;
++    if (!strcmp(g_cls[i].name, "Tilted Mill"))
++        fprintf(stderr, "[classproc] %s index=%d proc=%08X style=%08X hinst=%08X\\n",
++                g_cls[i].name, i, proc, style, hinst);
+     return i;
+ }
+ 
+@@ -719,11 +731,41 @@ uint32_t hle_window_at(int sx, int sy, int *cx, int *cy) {
+ }
+ uint32_t hle_focus_window(void) { return g_focus ? g_focus : g_active; }
+ 
++/* The focused Win32 edit control, or zero when text input is not active. */
++uint32_t hle_focused_edit_window(void) {
++    static uint32_t previous = UINT32_MAX;
++    win_t *x = W(g_focus);
++
++    if (previous != g_focus) {
++        const char *cls = x && x->cls >= 0 && x->cls < g_ncls
++            ? g_cls[x->cls].name : "-";
++
++        fprintf(stderr,
++            "[C4_FOCUS] hwnd=%08X kind=%d class=%s text=%s\\n",
++            g_focus, x ? x->kind : -1, cls, x ? x->text : "-");
++
++        previous = g_focus;
++    }
++
++    return x && x->kind == K_EDIT && !(x->style & 0x800u)
++        ? g_focus : 0;
++}
++
+ static uint32_t mk_state(void) {
+     return (g_keys[0x01] & 0x80 ? 1u : 0u) | (g_keys[0x02] & 0x80 ? 2u : 0u) | (g_keys[VK_SHIFT] & 0x80 ? 4u : 0u) |
+            (g_keys[VK_CONTROL] & 0x80 ? 8u : 0u) | (g_keys[0x04] & 0x80 ? 0x10u : 0u);
+ }
+-void (*hle_input_hook)(void);                           /* the input state changed (dinput.c) */
++void (*hle_input_hook)(void);
++
++void hle_input_char(uint32_t ch) {
++    uint32_t target = hle_focused_edit_window();
++    if (!target) return;
++
++    q_push(target, 0x0102u /* WM_CHAR */, ch, 0);
++    if (hle_input_hook) hle_input_hook();
++}
++
++                           /* the input state changed (dinput.c) */
+ /* The mouse's movement, counted without the screen's edges: DirectInput's
+  * relative axes read it. A cursor that moves counts; one put somewhere
+  * (SetCursorPos, hle_input_cursor) does not, as on Windows. */
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index fa9112d..7ff9e0c 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -178,6 +178,7 @@ void     hle_set_pump_hook(void (*fn)(void)); /* called when the queue is empty
+ void     hle_set_screen_size(int w, int h);
+ void     hle_input_mouse(uint32_t message, int screen_x, int screen_y);   /* WM_MOUSEMOVE, WM_LBUTTONDOWN, ... */
+ void     hle_input_key(int down, uint32_t vk, uint32_t scan);
++void hle_input_char(uint32_t ch);
+ void     hle_input_cursor(int screen_x, int screen_y);                    /* GetCursorPos, without a message */
+ void     hle_input_key_state(uint32_t vk, int down);                      /* GetKeyState, without a message */
+ void     hle_input_position(int *screen_x, int *screen_y);                /* where the cursor is */
+@@ -190,6 +191,7 @@ uint8_t  hle_input_vk(uint32_t vk);                                       /* a k
+ extern void (*hle_input_hook)(void);                                      /* after hle_input_mouse/_key: the state changed */
+ uint32_t hle_window_at(int screen_x, int screen_y, int *client_x, int *client_y);
+ uint32_t hle_focus_window(void);
++uint32_t hle_focused_edit_window(void);
+ uint32_t hle_send(uint32_t hwnd, uint32_t msg, uint32_t wParam, uint32_t lParam);   /* SendMessageA */
+ extern void (*hle_dialog_hook)(uint32_t hwnd, uint32_t resource_id);   /* a dialog made from a resource */
+ extern void (*hle_cursor_hook)(int x, int y);                          /* the guest moved the cursor */

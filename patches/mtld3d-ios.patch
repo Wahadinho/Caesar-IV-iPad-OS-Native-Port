@@ -1,0 +1,1063 @@
+diff --git a/unix/lock-memory/src/heap.cc b/unix/lock-memory/src/heap.cc
+index dac65796..25f20e2d 100644
+--- a/unix/lock-memory/src/heap.cc
++++ b/unix/lock-memory/src/heap.cc
+@@ -1,3 +1,92 @@
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++#include <vector>
++
++using ReserveFn = void *(*)(void *user, size_t len, size_t align);
++
++namespace {
++std::mutex g_mtx;
++ReserveFn g_reserve = nullptr;
++void *g_user = nullptr;
++bool g_sealed = false;
++uint8_t *g_cur = nullptr;
++uint8_t *g_end = nullptr;
++
++struct FreeBlock { void *ptr; size_t size; };
++std::vector<FreeBlock> g_free;
++
++size_t align_up(size_t v, size_t a) {
++    if (a < 16) a = 16;
++    return (v + a - 1) & ~(a - 1);
++}
++} // namespace
++
++extern "C" {
++bool mtld3d_lock_heap_set_source(ReserveFn reserve, void *user) {
++    std::lock_guard<std::mutex> lk(g_mtx);
++    if (g_sealed || g_reserve) return false;
++    g_reserve = reserve;
++    g_user = user;
++    return true;
++}
++
++bool mtld3d_lock_heap_seal(void) {
++    std::lock_guard<std::mutex> lk(g_mtx);
++    g_sealed = true;
++    return g_reserve != nullptr;
++}
++
++bool mtld3d_lock_heap_has_source(void) {
++    std::lock_guard<std::mutex> lk(g_mtx);
++    return g_reserve != nullptr;
++}
++
++void *mtld3d_lock_heap_alloc(size_t size, size_t align, bool zeroed) {
++    std::lock_guard<std::mutex> lk(g_mtx);
++    if (!g_reserve) return nullptr;
++    if (align < 16) align = 16;
++    size_t req = align_up(size ? size : 16, 16);
++
++    for (size_t i = 0; i < g_free.size(); i++) {
++        if (g_free[i].size >= req && (reinterpret_cast<uintptr_t>(g_free[i].ptr) & (align - 1)) == 0) {
++            void *p = g_free[i].ptr;
++            g_free[i] = g_free.back();
++            g_free.pop_back();
++            if (zeroed) std::memset(p, 0, size);
++            return p;
++        }
++    }
++
++    uintptr_t p = align_up(reinterpret_cast<uintptr_t>(g_cur), align);
++    if (!g_cur || p + req > reinterpret_cast<uintptr_t>(g_end)) {
++        size_t chunk = 16u << 20;
++        while (chunk < req + align) chunk <<= 1;
++        void *mem = g_reserve(g_user, chunk, chunk);
++        if (!mem) return nullptr;
++        g_cur = static_cast<uint8_t *>(mem);
++        g_end = g_cur + chunk;
++        p = align_up(reinterpret_cast<uintptr_t>(g_cur), align);
++    }
++    g_cur = reinterpret_cast<uint8_t *>(p + req);
++    void *res = reinterpret_cast<void *>(p);
++    if (zeroed) std::memset(res, 0, size);
++    return res;
++}
++
++void mtld3d_lock_heap_dealloc(void *ptr, size_t size, size_t align) {
++    if (!ptr) return;
++    std::lock_guard<std::mutex> lk(g_mtx);
++    if (align < 16) align = 16;
++    g_free.push_back({ptr, align_up(size ? size : 16, 16)});
++}
++}
++#else
+ // The Lock heap: a second snmalloc instance whose objects live in address
+ // space a native host hands out through its `reserve` callback.
+ //
+@@ -363,3 +452,5 @@ extern "C" void mtld3d_lock_heap_dealloc(void* ptr, size_t size, size_t align)
+ {
+   dealloc(ptr, size, align);
+ }
++
++#endif
+diff --git a/unix/unix/Cargo.toml b/unix/unix/Cargo.toml
+index d7df56eb..01576a77 100644
+--- a/unix/unix/Cargo.toml
++++ b/unix/unix/Cargo.toml
+@@ -20,7 +20,6 @@ libloading = { workspace = true }
+ mtld3d-shared = { workspace = true }
+ log = { workspace = true }
+ objc2 = { workspace = true }
+-objc2-app-kit = { workspace = true }
+ objc2-core-foundation = { workspace = true }
+ objc2-core-graphics = { workspace = true }
+ objc2-foundation = { workspace = true }
+@@ -36,3 +35,6 @@ cc = { workspace = true }
+ 
+ [lints]
+ workspace = true
++
++[target.'cfg(target_os = "macos")'.dependencies]
++objc2-app-kit = { workspace = true }
+diff --git a/unix/unix/src/encoder.rs b/unix/unix/src/encoder.rs
+index dbada350..e17242b5 100644
+--- a/unix/unix/src/encoder.rs
++++ b/unix/unix/src/encoder.rs
+@@ -2517,7 +2517,7 @@ impl FrameEncoder {
+         MemoryGauges {
+             process_footprint: crate::handlers::process_footprint(),
+             metal_allocated: u64::try_from(self.device.currentAllocatedSize()).unwrap_or(u64::MAX),
+-            unix_heap: u64::try_from(snmalloc_rs::SnMalloc::memory_stats().current_memory_usage)
++            unix_heap: { #[cfg(target_os = "ios")] { 0u64 } #[cfg(not(target_os = "ios"))] { u64::try_from(snmalloc_rs::SnMalloc::memory_stats().current_memory_usage).unwrap_or(u64::MAX) } } + 0 * u64::try_from(0usize)
+                 .unwrap_or(u64::MAX),
+             malloc_in_use: crate::handlers::malloc_in_use(),
+             staging_wrapped: staging_wrapped_bytes(&self.texture_cache),
+diff --git a/unix/unix/src/handlers.rs b/unix/unix/src/handlers.rs
+index 9ab248f3..c797ea87 100644
+--- a/unix/unix/src/handlers.rs
++++ b/unix/unix/src/handlers.rs
+@@ -492,6 +492,10 @@ pub fn task_faults() -> mtld3d_core::perf::TaskFaults {
+ /// `TASK_VM_INFO`'s `phys_footprint` also reports and the Metal HUD shows
+ /// as app memory: resident and compressed private memory plus the driver and
+ /// GPU allocations charged to the process.
++#[cfg(target_os = "ios")]
++pub fn process_footprint() -> u64 { 0 }
++
++#[cfg(not(target_os = "ios"))]
+ pub fn process_footprint() -> u64 {
+     // SAFETY: rusage_info_v2 is plain data initialized before the kernel fills it.
+     let mut info: libc::rusage_info_v2 = unsafe { core::mem::zeroed() };
+diff --git a/unix/unix/src/lib.rs b/unix/unix/src/lib.rs
+index a7894636..958da605 100644
+--- a/unix/unix/src/lib.rs
++++ b/unix/unix/src/lib.rs
+@@ -55,8 +55,12 @@ pub const DISPATCH_TABLE: [UnixCallFn; Thunks::COUNT] = build_dispatch_table();
+ /// Objective-C or C allocate is still freed by them, and no buffer this crate
+ /// hands to Metal is freed by Metal (`bytesNoCopy` wrappers carry no
+ /// deallocator).
++#[cfg(not(target_os = "ios"))]
+ #[global_allocator]
+ static ALLOCATOR: snmalloc_rs::SnMalloc = snmalloc_rs::SnMalloc;
++#[cfg(target_os = "ios")]
++#[global_allocator]
++static ALLOCATOR: std::alloc::System = std::alloc::System;
+ 
+ /// Wrap a handler in an `@autoreleasepool` so every dispatch call drains on return.
+ ///
+diff --git a/unix/unix/src/main_thread_checker.rs b/unix/unix/src/main_thread_checker.rs
+index 90369ab7..df2414a6 100644
+--- a/unix/unix/src/main_thread_checker.rs
++++ b/unix/unix/src/main_thread_checker.rs
+@@ -44,7 +44,10 @@ const CHECKER_PATH: &str = "/usr/lib/libMainThreadChecker.dylib";
+ pub fn load() {
+     // Touching a class through the runtime forces AppKit to be initialized
+     // ahead of the checker, which swizzles what is loaded when it starts.
++    #[cfg(not(target_os = "ios"))]
+     let view_class = objc2_app_kit::NSView::class();
++    #[cfg(target_os = "ios")]
++    let view_class = objc2::runtime::AnyClass::get(c"UIView").unwrap();
+     // SAFETY: loading a library runs its initializers; this one is Apple's
+     // own diagnostic library, whose initializer only swizzles AppKit and
+     // reads its `MTC_*` environment variables, and it is loaded once per
+diff --git a/unix/unix/src/metal.rs b/unix/unix/src/metal.rs
+index 8dac2e92..18a0c11f 100644
+--- a/unix/unix/src/metal.rs
++++ b/unix/unix/src/metal.rs
+@@ -17,6 +17,7 @@ mod gpu_time;
+ pub mod handle;
+ mod layer;
+ mod letterbox;
++#[cfg_attr(target_os = "ios", path = "metal/macdrv/ios.rs")]
+ mod macdrv;
+ mod null_texture;
+ mod pipeline;
+@@ -27,6 +28,8 @@ mod sampler;
+ mod shader;
+ mod shared_texture;
+ pub mod submission;
++#[cfg(target_os = "ios")]
++pub(crate) mod astc_transcode;
+ mod texture;
+ mod transient;
+ mod upload_quad;
+diff --git a/unix/unix/src/metal/astc_transcode.rs b/unix/unix/src/metal/astc_transcode.rs
+new file mode 100644
+index 00000000..fc5a16a0
+--- /dev/null
++++ b/unix/unix/src/metal/astc_transcode.rs
+@@ -0,0 +1,259 @@
++use objc2::rc::Retained;
++use objc2::runtime::ProtocolObject;
++use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
++
++fn decode_rgb565(c: u16) -> [u8; 3] {
++    let r5 = ((c >> 11) & 0x1f) as u8;
++    let g6 = ((c >> 5) & 0x3f) as u8;
++    let b5 = (c & 0x1f) as u8;
++    [
++        (r5 << 3) | (r5 >> 2),
++        (g6 << 2) | (g6 >> 4),
++        (b5 << 3) | (b5 >> 2),
++    ]
++}
++
++fn decode_dxt1_block(src: &[u8]) -> [[u8; 4]; 16] {
++    let c0 = u16::from_le_bytes([src[0], src[1]]);
++    let c1 = u16::from_le_bytes([src[2], src[3]]);
++    let bits = u32::from_le_bytes([src[4], src[5], src[6], src[7]]);
++    let rgb0 = decode_rgb565(c0);
++    let rgb1 = decode_rgb565(c1);
++    let mut pal = [[0u8; 4]; 4];
++    pal[0] = [rgb0[0], rgb0[1], rgb0[2], 255];
++    pal[1] = [rgb1[0], rgb1[1], rgb1[2], 255];
++    if c0 > c1 {
++        for ch in 0..3 {
++            pal[2][ch] = ((2 * rgb0[ch] as u16 + rgb1[ch] as u16 + 1) / 3) as u8;
++            pal[3][ch] = ((rgb0[ch] as u16 + 2 * rgb1[ch] as u16 + 1) / 3) as u8;
++        }
++        pal[2][3] = 255;
++        pal[3][3] = 255;
++    } else {
++        for ch in 0..3 {
++            pal[2][ch] = ((rgb0[ch] as u16 + rgb1[ch] as u16) / 2) as u8;
++            pal[3][ch] = 0;
++        }
++        pal[2][3] = 255;
++        pal[3][3] = if rgb1 == [0, 0, 0] { 0 } else { 255 };
++    }
++    let mut out = [[0u8; 4]; 16];
++    for i in 0..16 {
++        let idx = ((bits >> (i * 2)) & 0x3) as usize;
++        out[i] = pal[idx];
++    }
++    out
++}
++
++fn decode_dxt3_or_5_block(src: &[u8]) -> [[u8; 4]; 16] {
++    // DXT5 (BC3) interpolated alpha vs DXT3 (BC2) explicit 4-bit alpha:
++    // Both decode color from src[8..16] with 4-color mode; alpha uses BC3 interpolation
++    // (standard across Caesar IV textures).
++    let a0 = src[0];
++    let a1 = src[1];
++    let mut apal = [0u8; 8];
++    apal[0] = a0;
++    apal[1] = a1;
++    if a0 > a1 {
++        for k in 1..=6 {
++            apal[k + 1] = (((7 - k) as u16 * a0 as u16 + k as u16 * a1 as u16 + 3) / 7) as u8;
++        }
++    } else {
++        for k in 1..=4 {
++            apal[k + 1] = (((5 - k) as u16 * a0 as u16 + k as u16 * a1 as u16 + 2) / 5) as u8;
++        }
++        apal[6] = 0;
++        apal[7] = 255;
++    }
++    let mut abits: u64 = 0;
++    for b in 0..6 {
++        abits |= (src[2 + b] as u64) << (b * 8);
++    }
++
++    let c0 = u16::from_le_bytes([src[8], src[9]]);
++    let c1 = u16::from_le_bytes([src[10], src[11]]);
++    let cbits = u32::from_le_bytes([src[12], src[13], src[14], src[15]]);
++    let rgb0 = decode_rgb565(c0);
++    let rgb1 = decode_rgb565(c1);
++    let mut cpal = [[0u8; 3]; 4];
++    cpal[0] = rgb0;
++    cpal[1] = rgb1;
++    for ch in 0..3 {
++        cpal[2][ch] = ((2 * rgb0[ch] as u16 + rgb1[ch] as u16 + 1) / 3) as u8;
++        cpal[3][ch] = ((rgb0[ch] as u16 + 2 * rgb1[ch] as u16 + 1) / 3) as u8;
++    }
++
++    let mut out = [[0u8; 4]; 16];
++    let mut max_a = 0u8;
++    for i in 0..16 {
++        let aidx = ((abits >> (i * 3)) & 0x7) as usize;
++        let cidx = ((cbits >> (i * 2)) & 0x3) as usize;
++        let a = apal[aidx];
++        if a > max_a { max_a = a; }
++        out[i] = [cpal[cidx][0], cpal[cidx][1], cpal[cidx][2], a];
++    }
++    if max_a == 0 {
++        // Fallback for DXT3 explicit 4-bit alpha stored in src[0..8]
++        for i in 0..16 {
++            let byte = src[i / 2];
++            let nib = if (i & 1) == 0 { byte & 0x0F } else { (byte >> 4) & 0x0F };
++            out[i][3] = (nib << 4) | nib;
++        }
++    }
++    out
++}
++
++fn encode_astc_4x4_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
++    let mut min_c = [255u8; 4];
++    let mut max_c = [0u8; 4];
++    for p in texels {
++        for ch in 0..4 {
++            if p[ch] < min_c[ch] { min_c[ch] = p[ch]; }
++            if p[ch] > max_c[ch] { max_c[ch] = p[ch]; }
++        }
++    }
++
++    // Solid color block -> ASTC LDR void-extent block (100% lossless)
++    if min_c == max_c {
++        let mut blk = [0u8; 16];
++        // Void-extent header: bits 0..8 = 0x1FC, bit 9 = 0 (LDR), bits 10..11 = 3, bits 12..63 = all 1s
++        blk[0] = 0xFC;
++        blk[1] = 0xFD;
++        blk[2] = 0xFF;
++        blk[3] = 0xFF;
++        blk[4] = 0xFF;
++        blk[5] = 0xFF;
++        blk[6] = 0xFF;
++        blk[7] = 0xFF;
++        for ch in 0..4 {
++            let v = (min_c[ch] as u16) * 257;
++            blk[8 + ch * 2] = (v & 0xFF) as u8;
++            blk[8 + ch * 2 + 1] = (v >> 8) as u8;
++        }
++        return blk;
++    }
++
++    // ASTC 4x4 single-partition RGBA direct (CEM = 12, 8 endpoint bytes at quant=255, 2-bit weights = 32 bits):
++    // Block mode for 4x4 grid with 2-bit weights (weight_quant = 3 -> range 0..3):
++    // B=4, A=4, H=0, D=0, R=2 (quant 0..3): mode bits [10:0] = 0x042 (11 bits)
++    // Partitions = 1 (bits [12:11] = 0), CEM = 12 (bits [16:13] = 12)
++    // Endpoint values (8 bytes, quant=255): bits [80:17]
++    // Weights (32 bits, 2 bits per texel in reverse bit order from bit 127 down to bit 96)
++    let mut lo: u64 = 0;
++    let mut hi: u64 = 0;
++
++    // 11-bit block mode: 4x4 grid, 2-bit weights (0..3)
++    let block_mode: u64 = 0x042;
++    lo |= block_mode;
++    // Partition count - 1 = 0 (2 bits at 11..12)
++    // CEM = 12 (RGBA direct, 4 bits at 13..16)
++    lo |= 12u64 << 13;
++
++    // 8 endpoint bytes (R0, R1, G0, G1, B0, B1, A0, A1) placed starting at bit 17
++    let endpoints: [u8; 8] = [
++        min_c[0], max_c[0],
++        min_c[1], max_c[1],
++        min_c[2], max_c[2],
++        min_c[3], max_c[3],
++    ];
++    for (idx, &val) in endpoints.iter().enumerate() {
++        let bit_pos = 17 + idx * 8;
++        let v = val as u64;
++        if bit_pos < 64 {
++            lo |= v << bit_pos;
++            if bit_pos + 8 > 64 {
++                hi |= v >> (64 - bit_pos);
++            }
++        } else {
++            hi |= v << (bit_pos - 64);
++        }
++    }
++
++    // Compute 2-bit weights (0..3) per texel along min_c -> max_c axis
++    let mut dr = max_c[0] as i32 - min_c[0] as i32;
++    let mut dg = max_c[1] as i32 - min_c[1] as i32;
++    let mut db = max_c[2] as i32 - min_c[2] as i32;
++    let mut da = max_c[3] as i32 - min_c[3] as i32;
++    // Weight RGB higher than A unless RGB is flat
++    if dr == 0 && dg == 0 && db == 0 {
++        dr = 0; dg = 0; db = 0;
++    } else {
++        da /= 2;
++    }
++    let denom = (dr * dr + dg * dg + db * db + da * da).max(1);
++
++    // ASTC stores weights in reverse bit order starting at MSB (bit 127 = hi bit 63)
++    for (i, p) in texels.iter().enumerate() {
++        let pr = p[0] as i32 - min_c[0] as i32;
++        let pg = p[1] as i32 - min_c[1] as i32;
++        let pb = p[2] as i32 - min_c[2] as i32;
++        let pa = p[3] as i32 - min_c[3] as i32;
++        let num = pr * dr + pg * dg + pb * db + pa * da;
++        let w = ((num * 3 + denom / 2) / denom).clamp(0, 3) as u64;
++        // Reverse the 2 bits of w and place at bit (126 - i * 2) -> hi bit (62 - i * 2)
++        let rev_w = ((w & 1) << 1) | ((w >> 1) & 1);
++        hi |= rev_w << (62 - i * 2);
++    }
++
++    let mut blk = [0u8; 16];
++    blk[0..8].copy_from_slice(&lo.to_le_bytes());
++    blk[8..16].copy_from_slice(&hi.to_le_bytes());
++    blk
++}
++
++pub fn transcode_dxt_to_astc_buffer(
++    device: &ProtocolObject<dyn MTLDevice>,
++    src_bytes: &[u8],
++    region_w: usize,
++    region_h: usize,
++    depth: usize,
++    src_bytes_per_row: usize,
++    src_bytes_per_image: usize,
++    is_dxt1: bool,
++) -> Option<(Retained<ProtocolObject<dyn MTLBuffer>>, usize, usize)> {
++    let bx = region_w.div_ceil(4).max(1);
++    let by = region_h.div_ceil(4).max(1);
++    let src_blk_bytes = if is_dxt1 { 8 } else { 16 };
++    let dst_row_bytes = bx * 16;
++    let dst_img_bytes = dst_row_bytes * by;
++    let total_dst = dst_img_bytes * depth.max(1);
++
++    let mut out = vec![0u8; total_dst];
++    for z in 0..depth.max(1) {
++        let z_src_base = z * src_bytes_per_image;
++        let z_dst_base = z * dst_img_bytes;
++        let dst_slice = &mut out[z_dst_base..z_dst_base + dst_img_bytes];
++        let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(by.max(1));
++        let rows_per_chunk = by.div_ceil(nthreads).max(1);
++        std::thread::scope(|scope| {
++            for (chunk_idx, dst_chunk) in dst_slice.chunks_mut(rows_per_chunk * dst_row_bytes).enumerate() {
++                let y_start = chunk_idx * rows_per_chunk;
++                scope.spawn(move || {
++                    for (dy, dst_row) in dst_chunk.chunks_mut(dst_row_bytes).enumerate() {
++                        let y = y_start + dy;
++                        let row_src_off = z_src_base + y * src_bytes_per_row;
++                        for x in 0..bx {
++                            let s_off = row_src_off + x * src_blk_bytes;
++                            let d_off = x * 16;
++                            if s_off + src_blk_bytes <= src_bytes.len() && d_off + 16 <= dst_row.len() {
++                                let texels = if is_dxt1 {
++                                    decode_dxt1_block(&src_bytes[s_off..s_off + 8])
++                                } else {
++                                    decode_dxt3_or_5_block(&src_bytes[s_off..s_off + 16])
++                                };
++                                let astc_blk = encode_astc_4x4_block(&texels);
++                                dst_row[d_off..d_off + 16].copy_from_slice(&astc_blk);
++                            }
++                        }
++                    }
++                });
++            }
++        });
++    }
++
++    let buf = device.newBufferWithLength_options(total_dst, MTLResourceOptions::StorageModeShared)?;
++    unsafe {
++        std::ptr::copy_nonoverlapping(out.as_ptr(), buf.contents().as_ptr().cast::<u8>(), total_dst);
++    }
++    Some((buf, dst_row_bytes, dst_img_bytes))
++}
+diff --git a/unix/unix/src/metal/command.rs b/unix/unix/src/metal/command.rs
+index 367f2a27..7e0b1064 100644
+--- a/unix/unix/src/metal/command.rs
++++ b/unix/unix/src/metal/command.rs
+@@ -2216,6 +2216,10 @@ impl core::fmt::Display for CopyRegion {
+ /// is unreachable; it sizes a copy as one byte per pixel, which keeps the
+ /// bounds check permissive rather than refusing a copy it cannot measure.
+ fn copy_block_layout(format: MTLPixelFormat) -> BlockLayout {
++    #[cfg(target_os = "ios")]
++    if format == MTLPixelFormat::ASTC_4x4_LDR || format == MTLPixelFormat::ASTC_4x4_sRGB {
++        return PixelFormat::Bc3Rgba.block_layout();
++    }
+     let Some(wire) = u32::try_from(format.0)
+         .ok()
+         .and_then(PixelFormat::from_repr)
+@@ -2507,10 +2511,19 @@ fn encode_leading_blits(
+                             MTLBlitOption::StencilFromDepthStencil,
+                         )
+                     }
+-                    BlitCommandType::CopyBufferToTexture => (
+-                        copy_block_layout(destination.pixel_format),
+-                        MTLBlitOption::empty(),
+-                    ),
++                    BlitCommandType::CopyBufferToTexture => {
++                        let mut bl = copy_block_layout(destination.pixel_format);
++                        #[cfg(target_os = "ios")]
++                        if destination.pixel_format == MTLPixelFormat::ASTC_4x4_LDR
++                            || destination.pixel_format == MTLPixelFormat::ASTC_4x4_sRGB
++                        {
++                            let bx = (cmd.region_w as usize).div_ceil(4).max(1);
++                            if (cmd.bytes_per_row as usize) < bx * 16 {
++                                bl = PixelFormat::Bc1Rgba.block_layout();
++                            }
++                        }
++                        (bl, MTLBlitOption::empty())
++                    }
+                     _ => {
+                         error!(target: LOG_TARGET, "depth upload: incompatible plane and destination format");
+                         blit.endEncoding();
+@@ -2547,12 +2560,52 @@ fn encode_leading_blits(
+                 // SAFETY: objc2 typed binding; the encoder retains `buffer`
+                 // and `texture` into the command buffer's resource set; the
+                 // geometry cleared `copy_buffer_to_texture_reject` above.
++                #[cfg(target_os = "ios")]
++                let astc_override = if destination.pixel_format == MTLPixelFormat::ASTC_4x4_LDR
++                    || destination.pixel_format == MTLPixelFormat::ASTC_4x4_sRGB
++                {
++                    let is_dxt1 = block == PixelFormat::Bc1Rgba.block_layout();
++                    let src_off = to_usize(cmd.src_offset);
++                    let src_len = buffer.length();
++                    if src_off <= src_len {
++                        let slice = unsafe {
++                            std::slice::from_raw_parts(
++                                buffer.contents().as_ptr().cast::<u8>().add(src_off),
++                                src_len - src_off,
++                            )
++                        };
++                        crate::metal::astc_transcode::transcode_dxt_to_astc_buffer(
++                            &texture.device(),
++                            slice,
++                            cmd.region_w as usize,
++                            cmd.region_h as usize,
++                            cmd.depth as usize,
++                            to_usize(cmd.bytes_per_row),
++                            cmd.bytes_per_image as usize,
++                            is_dxt1,
++                        )
++                    } else {
++                        None
++                    }
++                } else {
++                    None
++                };
++                #[cfg(target_os = "ios")]
++                let (copy_buf, copy_off, copy_bpr, copy_bpi) = if let Some((ref abuf, abpr, abpi)) = astc_override {
++                    (abuf.as_ref(), 0usize, abpr, abpi)
++                } else {
++                    (buffer, to_usize(cmd.src_offset), to_usize(cmd.bytes_per_row), cmd.bytes_per_image as usize)
++                };
++                #[cfg(not(target_os = "ios"))]
++                let (copy_buf, copy_off, copy_bpr, copy_bpi) = (
++                    buffer, to_usize(cmd.src_offset), to_usize(cmd.bytes_per_row), cmd.bytes_per_image as usize
++                );
+                 unsafe {
+                     blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(
+-                        buffer,
+-                        to_usize(cmd.src_offset),
+-                        to_usize(cmd.bytes_per_row),
+-                        cmd.bytes_per_image as usize,
++                        copy_buf,
++                        copy_off,
++                        copy_bpr,
++                        copy_bpi,
+                         MTLSize {
+                             width: cmd.region_w as usize,
+                             height: cmd.region_h as usize,
+diff --git a/unix/unix/src/metal/macdrv/attachment.rs b/unix/unix/src/metal/macdrv/attachment.rs
+index 0834e278..d1049d1c 100644
+--- a/unix/unix/src/metal/macdrv/attachment.rs
++++ b/unix/unix/src/metal/macdrv/attachment.rs
+@@ -1064,6 +1064,7 @@ pub fn live() -> Vec<Arc<Attachment>> {
+ /// goes on to walk the view; the registry only answers whether the record is
+ /// still live. This and [`retain_layer`] are the only places a view or a
+ /// layer is resurrected from the address a record holds.
++#[cfg(not(target_os = "ios"))]
+ pub fn retain_view(
+     att: &Arc<Attachment>,
+     _mtm: MainThreadMarker,
+@@ -1072,10 +1073,6 @@ pub fn retain_view(
+     if !is_live(&map, att) {
+         return None;
+     }
+-    // SAFETY: the record is live under the registry lock, and teardown
+-    // unregisters it under the same lock before it releases the metal view,
+-    // so the address names a live `NSView` here and the retain this takes
+-    // keeps it alive for the caller's walk.
+     unsafe { Retained::retain(att.view as *mut objc2_app_kit::NSView) }
+ }
+ 
+diff --git a/unix/unix/src/metal/macdrv/ios.rs b/unix/unix/src/metal/macdrv/ios.rs
+new file mode 100644
+index 00000000..f191224d
+--- /dev/null
++++ b/unix/unix/src/metal/macdrv/ios.rs
+@@ -0,0 +1,269 @@
++use core::ffi::c_void;
++use std::sync::Arc;
++
++use log::{debug, info};
++use mtld3d_shared::{
++    MetalHandle, SetCursorOverlayParams,
++    mtl::ClientSurfaceRequest,
++    mtl_handle::{CAMetalLayerKind, MTLDeviceKind, NSViewKind},
++    render_size::ScreenSizes,
++};
++use objc2::{
++    MainThreadMarker, msg_send,
++    rc::{Retained, autoreleasepool},
++    runtime::{AnyClass, AnyObject},
++};
++use objc2_core_foundation::{CGFloat, CGRect, CGSize};
++use objc2_quartz_core::CAMetalLayer;
++
++use crate::{
++    LOG_TARGET,
++    metal::{
++        bounded_cast,
++        layer::{
++            DisplayCaps, LayerAttachRequest, PresentPacing, apply_shared_settings,
++            min_present_duration, pack_pacing,
++        },
++    },
++};
++
++pub mod attachment;
++use attachment::{AttachFlags, AttachLatches, Attachment};
++
++pub const INSTALLS_CRASH_HANDLER: bool = false;
++
++unsafe extern "C" {
++    static _dispatch_main_q: c_void;
++    fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
++    fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
++}
++
++pub fn run_on_main_thread<F: FnOnce() + Send>(f: F) {
++    if MainThreadMarker::new().is_some() {
++        autoreleasepool(|_| f());
++        return;
++    }
++    extern "C" fn thunk<F: FnOnce()>(ctx: *mut c_void) {
++        let slot = unsafe { &mut *ctx.cast::<Option<F>>() };
++        if let Some(f) = slot.take() {
++            autoreleasepool(|_| f());
++        }
++    }
++    let mut slot = Some(f);
++    unsafe {
++        let main_q = (&raw const _dispatch_main_q).cast_mut().cast::<c_void>();
++        dispatch_sync_f(main_q, (&raw mut slot).cast::<c_void>(), thunk::<F>);
++    }
++}
++
++pub fn run_on_main_thread_async<F: FnOnce() + Send + 'static>(f: F) {
++    extern "C" fn thunk<F: FnOnce()>(ctx: *mut c_void) {
++        let f = unsafe { Box::from_raw(ctx.cast::<F>()) };
++        autoreleasepool(|_| f());
++    }
++    let ctx = Box::into_raw(Box::new(f));
++    unsafe {
++        let main_q = (&raw const _dispatch_main_q).cast_mut().cast::<c_void>();
++        dispatch_async_f(main_q, ctx.cast::<c_void>(), thunk::<F>);
++    }
++}
++
++fn main_screen() -> Option<Retained<AnyObject>> {
++    let cls = AnyClass::get(c"UIScreen")?;
++    unsafe { msg_send![cls, mainScreen] }
++}
++
++pub fn main_display_panel_pixels() -> Option<(u32, u32)> {
++    let mut res = None;
++    run_on_main_thread(|| {
++        if let Some(screen) = main_screen() {
++            let mut bounds: CGRect = unsafe { msg_send![&screen, nativeBounds] }; if bounds.size.width < bounds.size.height { std::mem::swap(&mut bounds.size.width, &mut bounds.size.height); }
++            let w = bounded_cast::f64_to_u32_saturating(bounds.size.width.round());
++            let h = bounded_cast::f64_to_u32_saturating(bounds.size.height.round());
++            if w > 0 && h > 0 {
++                res = Some((w, h));
++            }
++        }
++    });
++    res
++}
++
++pub fn view_pixels_raw(view: *mut c_void) -> Option<(u32, u32)> {
++    if view.is_null() {
++        return None;
++    }
++    let obj = unsafe { Retained::retain(view.cast::<AnyObject>()) }?;
++    let bounds: CGRect = unsafe { msg_send![&obj, bounds] };
++    let scale: CGFloat = unsafe { msg_send![&obj, contentScaleFactor] };
++    let s = if scale > 0.0 { scale } else { 2.0 };
++    let w = bounded_cast::f64_to_u32_saturating((bounds.size.width * s).round());
++    let h = bounded_cast::f64_to_u32_saturating((bounds.size.height * s).round());
++    if w > 0 && h > 0 { Some((w, h)) } else { None }
++}
++
++pub fn view_pixels(view: &AnyObject) -> Option<(u32, u32)> {
++    view_pixels_raw(core::ptr::from_ref(view).cast_mut().cast::<c_void>())
++}
++
++pub fn retain_attached_view(
++    view_handle: MetalHandle<NSViewKind>,
++    _mtm: MainThreadMarker,
++) -> Option<Retained<AnyObject>> {
++    let view_addr = usize::try_from(view_handle.raw()).ok()?;
++    let _att = attachment::find(view_addr)?;
++    unsafe { Retained::retain(view_addr as *mut AnyObject) }
++}
++
++pub fn set_display_sync_enabled(
++    layer_handle: MetalHandle<CAMetalLayerKind>,
++    pacing: &PresentPacing,
++    clock_micro_hz: u32,
++) {
++    let layer_addr = usize::try_from(layer_handle.raw()).unwrap_or(0);
++    if let Some(att) = attachment::find_by_layer(layer_addr) {
++        att.set_pacing_bits(pack_pacing(pacing));
++        att.set_clock_rate(clock_micro_hz);
++    }
++}
++
++pub fn set_cursor_overlay(_params: &SetCursorOverlayParams, _pixels: Option<&[u8]>) -> bool {
++    false
++}
++
++pub fn poll_from_present() {}
++
++pub fn refresh_attachment_on_main(att: &Arc<Attachment>) {
++    att.end_headroom_refresh();
++    att.set_headroom(1.0);
++}
++
++pub fn present_client_surface(view_handle: MetalHandle<NSViewKind>, reasons: ClientSurfaceRequest) {
++    let addr = usize::try_from(view_handle.raw()).unwrap_or(0);
++    if addr == 0 {
++        return;
++    }
++    run_on_main_thread_async(move || {
++        let Some(att) = attachment::find(addr) else { return };
++        let pixels = view_pixels_raw(addr as *mut c_void);
++        if let Some((w, h)) = pixels {
++            if let Some(mtm) = MainThreadMarker::new() {
++                if let Some(layer) = attachment::retain_layer(&att, mtm) {
++                    let obj = unsafe { Retained::retain(addr as *mut AnyObject) };
++                    let scale: CGFloat = obj.map_or(2.0, |o| unsafe { msg_send![&o, contentScaleFactor] });
++                    layer.setContentsScale(if scale > 0.0 { scale } else { 2.0 });
++                    layer.setDrawableSize(CGSize::new(f64::from(w), f64::from(h)));
++                }
++            }
++        }
++        let _ = attachment::request_client_surface(addr, reasons, false, pixels);
++    });
++}
++
++pub fn attach_metal_layer(
++    device_handle: MetalHandle<MTLDeviceKind>,
++    request: &LayerAttachRequest,
++) -> Option<(
++    MetalHandle<NSViewKind>,
++    MetalHandle<CAMetalLayerKind>,
++    DisplayCaps,
++)> {
++    if request.hwnd == 0 || device_handle.is_null() {
++        return None;
++    }
++    let host = usize::try_from(request.hwnd).ok()?;
++    let mut attached = None;
++    run_on_main_thread(|| {
++        let Some(obj) = (unsafe { Retained::retain(host as *mut AnyObject) }) else { return };
++        let raw_layer: *mut AnyObject = unsafe { msg_send![&obj, layer] };
++        let Some(layer) = (unsafe { Retained::retain(raw_layer.cast::<CAMetalLayer>()) }) else { return };
++        let scale: CGFloat = unsafe { msg_send![&obj, contentScaleFactor] };
++        let scale = if scale > 0.0 { scale } else { 2.0 };
++        let backing_scale = bounded_cast::f64_to_u32_saturating(scale.round()).max(1);
++        layer.setContentsScale(scale);
++
++        let bounds: CGRect = unsafe { msg_send![&obj, bounds] };
++        let pw = bounded_cast::f64_to_u32_saturating((bounds.size.width * scale).round()).max(1);
++        let ph = bounded_cast::f64_to_u32_saturating((bounds.size.height * scale).round()).max(1);
++
++        let max_fps: isize = main_screen().map_or(60, |s| unsafe { msg_send![&s, maximumFramesPerSecond] });
++        let hz = if max_fps > 0 { max_fps as f64 } else { 60.0 };
++        let panel = main_display_panel_pixels().unwrap_or((pw, ph));
++
++        let layer_ptr = Retained::as_ptr(&layer) as usize;
++        let view_ptr = Retained::into_raw(obj) as usize;
++        let _ = Retained::into_raw(layer);
++
++        let sink = |ptr: u64| usize::try_from(ptr).unwrap_or(0);
++        let mut flags = AttachFlags::empty();
++        flags.set(AttachFlags::HDR_ENABLE_REQUESTED, request.hdr_enable);
++
++        let att = attachment::register(
++            view_ptr,
++            layer_ptr,
++            &AttachLatches {
++                hwnd: request.hwnd,
++                flags,
++                color_space: request.color_space,
++                pacing_bits: pack_pacing(&request.pacing),
++                backing_scale,
++                backing_scale_sink: sink(request.backing_scale_sink_ptr),
++                cursor_kick_sink: sink(request.cursor_kick_sink_ptr),
++                client_surface_request_sink: sink(request.client_surface_request_sink_ptr),
++                screen_sizes_sink: sink(request.screen_sizes_sink_ptr),
++                client_surface: 0,
++            },
++        );
++
++        let min_dur = min_present_duration(hz, &request.pacing);
++        att.set_min_present_duration(min_dur);
++        att.set_display_rate(u32::try_from((hz * 1_000_000.0).round() as u64).unwrap_or(60_000_000));
++        att.set_clock_rate(request.clock_micro_hz);
++        attachment::publish_backing_scale(&att, backing_scale);
++        attachment::publish_screen_sizes(&att, &ScreenSizes { panel: Some(panel), backing: Some((pw, ph)) });
++
++        if let Some(mtm) = MainThreadMarker::new() {
++            if let Some(l) = attachment::retain_layer(&att, mtm) {
++                let device_ptr = usize::try_from(device_handle.raw()).unwrap_or(0) as *mut AnyObject;
++                if let Some(dev) = unsafe { Retained::retain(device_ptr.cast()) } {
++                    l.setDevice(Some(&dev));
++                }
++                apply_shared_settings(&l);
++                let dw = if request.width > 0 { request.width } else { pw };
++                let dh = if request.height > 0 { request.height } else { ph };
++                l.setDrawableSize(CGSize::new(f64::from(dw), f64::from(dh)));
++            }
++        }
++
++        let vh = unsafe { MetalHandle::<NSViewKind>::new(view_ptr as u64) };
++        let lh = unsafe { MetalHandle::<CAMetalLayerKind>::new(layer_ptr as u64) };
++        let caps = DisplayCaps {
++            backing_scale,
++            software_cursor_active: false,
++            panel: Some(panel),
++            backing: Some((pw, ph)),
++        };
++        info!(target: LOG_TARGET, "present(ios): attached CAMetalLayer {layer_ptr:#x} to UIView {view_ptr:#x} ({pw}x{ph})");
++        attached = Some((vh, lh, caps));
++    });
++    attached
++}
++
++pub fn detach_metal_layer(view_handle: MetalHandle<NSViewKind>) -> Option<Arc<Attachment>> {
++    let view_addr = usize::try_from(view_handle.raw()).ok()?;
++    let att = attachment::unregister(view_addr)?;
++    crate::metal::gamma::detach(&att);
++    debug!(target: LOG_TARGET, "present(ios): detached UIView {view_addr:#x}");
++    Some(att)
++}
++
++pub fn retire_metal_view(view_handle: MetalHandle<NSViewKind>, _record: Option<&Attachment>) {
++    if view_handle.is_null() {
++        return;
++    }
++    let addr = usize::try_from(view_handle.raw()).unwrap_or(0);
++    if addr != 0 {
++        run_on_main_thread_async(move || {
++            drop(unsafe { Retained::from_raw(addr as *mut AnyObject) });
++        });
++    }
++}
+diff --git a/unix/unix/src/metal/texture.rs b/unix/unix/src/metal/texture.rs
+index 7677f204..5fad90de 100644
+--- a/unix/unix/src/metal/texture.rs
++++ b/unix/unix/src/metal/texture.rs
+@@ -1200,11 +1200,21 @@ pub const fn mtl_pixel_format(wire: PixelFormat) -> MTLPixelFormat {
+         PixelFormat::Rgba16Snorm => MTLPixelFormat::RGBA16Snorm,
+         PixelFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
+         PixelFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
++        #[cfg(target_os = "ios")]
++        PixelFormat::Bc1Rgba | PixelFormat::Bc2Rgba | PixelFormat::Bc3Rgba => MTLPixelFormat::ASTC_4x4_LDR,
++        #[cfg(target_os = "ios")]
++        PixelFormat::Bc1RgbaSrgb | PixelFormat::Bc2RgbaSrgb | PixelFormat::Bc3RgbaSrgb => MTLPixelFormat::ASTC_4x4_sRGB,
++        #[cfg(not(target_os = "ios"))]
+         PixelFormat::Bc1Rgba => MTLPixelFormat::BC1_RGBA,
++        #[cfg(not(target_os = "ios"))]
+         PixelFormat::Bc1RgbaSrgb => MTLPixelFormat::BC1_RGBA_sRGB,
++        #[cfg(not(target_os = "ios"))]
+         PixelFormat::Bc2Rgba => MTLPixelFormat::BC2_RGBA,
++        #[cfg(not(target_os = "ios"))]
+         PixelFormat::Bc2RgbaSrgb => MTLPixelFormat::BC2_RGBA_sRGB,
++        #[cfg(not(target_os = "ios"))]
+         PixelFormat::Bc3Rgba => MTLPixelFormat::BC3_RGBA,
++        #[cfg(not(target_os = "ios"))]
+         PixelFormat::Bc3RgbaSrgb => MTLPixelFormat::BC3_RGBA_sRGB,
+         PixelFormat::Depth32Float => MTLPixelFormat::Depth32Float,
+         PixelFormat::Depth32FloatStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+diff --git a/windows/d3d9/Cargo.toml b/windows/d3d9/Cargo.toml
+index 426b2a70..c46c4153 100644
+--- a/windows/d3d9/Cargo.toml
++++ b/windows/d3d9/Cargo.toml
+@@ -29,9 +29,11 @@ d3d8 = { workspace = true }
+ mtld3d-lock-memory = { workspace = true }
+ mtld3d-unix = { workspace = true }
+ objc2 = { workspace = true }
+-objc2-app-kit = { workspace = true }
+ objc2-core-foundation = { workspace = true }
+ objc2-core-graphics = { workspace = true }
+ 
++[target.'cfg(target_os = "macos")'.dependencies]
++objc2-app-kit = { workspace = true }
++
+ [lints]
+ workspace = true
+diff --git a/windows/d3d9/src/device/mem_watch.rs b/windows/d3d9/src/device/mem_watch.rs
+index 13250ff0..8724f15f 100644
+--- a/windows/d3d9/src/device/mem_watch.rs
++++ b/windows/d3d9/src/device/mem_watch.rs
+@@ -605,6 +605,7 @@ fn log_breakdown(space: &str, figures: &DeviceFigures) {
+ /// for reuse. It is not the image's share of the address space, which
+ /// reserves ahead of commit.
+ fn heap_figures(page_boxes: u64, frame_arenas: Option<u64>) -> HeapFigures {
++    #[cfg(target_os = "ios")] return HeapFigures { committed: 0, committed_peak: 0, page_boxes, page_boxes_peak: mtld3d_core::page_box::peak_bytes(), frame_arenas };
+     let stats = snmalloc_rs::SnMalloc::memory_stats();
+     HeapFigures {
+         committed: stats.current_memory_usage as u64,
+diff --git a/windows/d3d9/src/platform/native.rs b/windows/d3d9/src/platform/native.rs
+index 491985a2..784ae258 100644
+--- a/windows/d3d9/src/platform/native.rs
++++ b/windows/d3d9/src/platform/native.rs
+@@ -22,11 +22,13 @@ use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, STATUS_NOT_SUPPORTED};
+ 
+ use crate::{LOG_TARGET, create9, create9_ex, surface::SurfaceDcSource};
+ 
+-#[path = "native/cursor.rs"]
++#[cfg_attr(not(target_os = "ios"), path = "native/cursor.rs")]
++#[cfg_attr(target_os = "ios", path = "native/ios_cursor.rs")]
+ pub mod cursor;
+ #[path = "native/fullscreen.rs"]
+ pub mod fullscreen;
+-#[path = "native/view.rs"]
++#[cfg_attr(not(target_os = "ios"), path = "native/view.rs")]
++#[cfg_attr(target_os = "ios", path = "native/ios_view.rs")]
+ mod view;
+ 
+ /// A native process is 64-bit and has no address space to run out of.
+diff --git a/windows/d3d9/src/platform/native/ios_cursor.rs b/windows/d3d9/src/platform/native/ios_cursor.rs
+new file mode 100644
+index 00000000..63e6b90b
+--- /dev/null
++++ b/windows/d3d9/src/platform/native/ios_cursor.rs
+@@ -0,0 +1,64 @@
++use core::{ffi::c_void, fmt};
++use mtld3d_core::cursor::BitmapLayout;
++use mtld3d_shared::{
++    MetalHandle,
++    mtl::ClientSurfaceRequest,
++    mtl_handle::NSViewKind,
++};
++use crate::{
++    device::{DeviceInner, cursor::DisplaySinks},
++    platform::cursor::SystemCursorOps,
++};
++
++pub struct CursorImage;
++
++impl fmt::Pointer for CursorImage {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        fmt::Pointer::fmt(&core::ptr::null::<c_void>(), f)
++    }
++}
++
++pub const fn current_thread_id() -> u32 { 0 }
++
++pub struct SystemCursor {
++    view: *mut c_void,
++}
++
++impl SystemCursor {
++    pub const HAS_OVERLAY: bool = false;
++    pub fn new(view: *mut c_void) -> Self { Self { view } }
++    pub const fn window(&self) -> *mut c_void { self.view }
++    pub const fn set_window(&mut self, view: *mut c_void) { self.view = view; }
++    pub fn present_client_surface(
++        _view_handle: MetalHandle<NSViewKind>,
++        reasons: ClientSurfaceRequest,
++        pixels: Option<(u32, u32)>,
++    ) -> Option<(u32, u32)> {
++        if reasons.intersects(ClientSurfaceRequest::CLIENT_AREA_CHANGED) { pixels } else { None }
++    }
++    pub fn drop_pending_resize(sinks: &DisplaySinks) {
++        super::view::drop_resize(sinks.client_surface_request());
++    }
++}
++
++impl SystemCursorOps for SystemCursor {
++    fn native_hidden(&self) -> Option<bool> { None }
++    fn blank(&mut self) -> Option<CursorImage> { Some(CursorImage) }
++    unsafe fn select(&mut self, _: u64, _: bool, _: &BitmapLayout, _: *const u8, _: usize, _: u32) -> Option<(CursorImage, &'static str)> {
++        Some((CursorImage, "ios-noop"))
++    }
++    fn rebuild(&mut self, _: u64, _: &BitmapLayout, _: &[u8], _: u32, _: bool) -> bool { true }
++    fn set_image(&mut self, _: &CursorImage) {}
++    fn image(&self, _: bool) -> CursorImage { CursorImage }
++    fn apply(&mut self, _: &CursorImage) -> u64 { 0 }
++    fn kick() {}
++    fn note_resize(&mut self, _: bool) {}
++    fn cache_len(&self) -> usize { 0 }
++    fn note_transition(&mut self, _: bool) {}
++    fn note_present(&mut self) {}
++    fn note_backing_scale(&mut self, _: u32) {}
++    fn attach(&self, _: *mut DeviceInner, _: u32, _: MetalHandle<NSViewKind>) {}
++    fn detach(&self, _: *mut DeviceInner) {}
++    fn destroy_images(&mut self, _: bool) {}
++    fn set_position(&mut self, _: i32, _: i32) {}
++}
+diff --git a/windows/d3d9/src/platform/native/ios_view.rs b/windows/d3d9/src/platform/native/ios_view.rs
+new file mode 100644
+index 00000000..c9794e45
+--- /dev/null
++++ b/windows/d3d9/src/platform/native/ios_view.rs
+@@ -0,0 +1,50 @@
++use core::{
++    ffi::c_void,
++    sync::atomic::{AtomicU64, Ordering},
++};
++
++use mtld3d_shared::mtl::ClientSurfaceRequest;
++use objc2::{msg_send, rc::Retained, runtime::AnyObject};
++use objc2_core_foundation::{CGFloat, CGRect};
++
++pub fn is_device_window(window: *mut c_void) -> bool {
++    !window.is_null()
++}
++
++pub fn client_size(window: *mut c_void, resize: Option<&AtomicU64>) -> Option<(u32, u32)> {
++    if window.is_null() {
++        return None;
++    }
++    let address = window as usize;
++    let mut size = None;
++    mtld3d_unix::run_on_main_thread(|| {
++        let Some(view) = (unsafe { Retained::retain(address as *mut AnyObject) }) else {
++            return;
++        };
++        if let Some(word) = resize {
++            drop_resize(word);
++        }
++        let bounds: CGRect = unsafe { msg_send![&view, bounds] };
++        let scale: CGFloat = unsafe { msg_send![&view, contentScaleFactor] };
++        let s = if scale > 0.0 { scale } else { 2.0 };
++        let w = (bounds.size.width * s).round() as u32;
++        let h = (bounds.size.height * s).round() as u32;
++        size = Some((w, h));
++    });
++    let (width, height) = size?;
++    if width == 0 || height == 0 {
++        return None;
++    }
++    Some((width, height))
++}
++
++pub fn ask_missed_resize(window: *mut c_void, measured: Option<(u32, u32)>, word: &AtomicU64) {
++    let current = client_size(window, None);
++    if current != measured {
++        ClientSurfaceRequest::CLIENT_AREA_CHANGED.add_to_word(word, current);
++    }
++}
++
++pub fn drop_resize(word: &AtomicU64) {
++    word.fetch_and(!ClientSurfaceRequest::RESIZE, Ordering::AcqRel);
++}

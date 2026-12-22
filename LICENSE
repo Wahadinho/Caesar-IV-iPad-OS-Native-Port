@@ -1,0 +1,19 @@
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any means.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED.
+
+--------------------------------------------------------------------------------
+
+Scope
+
+- This applies only to the iPadOS port kit files, scripts, and patches in this
+  repository.
+- Upstream code (ostoich/caesar4-mac, pcrecomp, mtld3d) and bundled third-party
+  components remain under their respective original licenses.
+- Caesar IV itself belongs to its respective rights holders. No copyrighted
+  game code or assets are distributed here.

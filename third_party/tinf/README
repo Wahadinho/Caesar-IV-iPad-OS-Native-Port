@@ -1,0 +1,5 @@
+tinf 1.2.1 by Joergen Ibsen, a small inflate decoder: tinflate.c,
+tinfzlib.c, adler32.c, crc32.c and tinf.h, unchanged, from
+github.com/jibsen/tinf (commit 57ffa1f). zlib license, see LICENSE.
+runtime/inno.c inflates the parts of the game files in the GOG offline
+installer with it and checks the installer's headers with its CRC-32.

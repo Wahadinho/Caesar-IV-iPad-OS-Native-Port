@@ -1,0 +1,4 @@
+The LZMA decoder of Igor Pavlov's LZMA SDK, public domain: LzmaDec.c and
+the headers it needs, unchanged, from 7-Zip 26.06 (github.com/ip7z/7zip,
+C/, commit d3296e3). runtime/inno.c unpacks the setup headers of the GOG
+offline installer with it (Inno Setup compresses them with LZMA).
