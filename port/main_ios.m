@@ -667,6 +667,27 @@ return NO;
                 _buildRotateTouch = t;
                 _buildRotateStartPt = [t locationInView:self.metalView];
                 _buildRotateStartTime = CACurrentMediaTime();
+                {
+                    __weak typeof(self) weakSelf = self;
+                    UITouch *expectedTouch = _buildRotateTouch;
+                    double expectedStart = _buildRotateStartTime;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        typeof(self) strongSelf = weakSelf;
+                        if (!strongSelf) return;
+                        if (strongSelf->_buildRotateTouch == expectedTouch &&
+                            strongSelf->_buildRotateStartTime == expectedStart &&
+                            !strongSelf->_buildPlacementCancelled) {
+                            strongSelf->_buildPlacementCancelled = YES;
+                            CGPoint cancelPt = strongSelf->_buildAnchorTouch
+                                ? [strongSelf->_buildAnchorTouch locationInView:strongSelf.metalView]
+                                : [expectedTouch locationInView:strongSelf.metalView];
+                            NSLog(@"[C4_TOUCH] SECOND HOLD (500ms): CANCEL BUILD IMMEDIATELY");
+                            send_game_mouse(0x204, cancelPt);
+                            send_game_mouse(0x205, cancelPt);
+                        }
+                    });
+                }
             } else if (!_buildCancelTouch && t != _buildRotateTouch) {
                 _buildCancelTouch = t;
                 _buildCancelStartPt = [t locationInView:self.metalView];
@@ -867,12 +888,15 @@ return NO;
                     double elapsed = CACurrentMediaTime() - _buildRotateStartTime;
                     double dist = hypot(pt.x - _buildRotateStartPt.x,
                                         pt.y - _buildRotateStartPt.y);
-                    if (elapsed >= 0.30) {
+                    if (elapsed >= 0.50) {
                         _buildPlacementCancelled = YES;
                         send_game_mouse(0x200, pt);
-                        send_game_mouse(0x204, pt);
-                        send_game_mouse(0x205, pt);
-                    } else if (dist <= 12.0) {
+                        if (!_buildPlacementCancelled) {
+                            _buildPlacementCancelled = YES;
+                            send_game_mouse(0x204, pt);
+                            send_game_mouse(0x205, pt);
+                        }
+                    } else if (!_buildPlacementCancelled && dist <= 12.0) {
                         send_tap_key('R', 19);
                     }
                     _buildRotateTouch = nil;
@@ -892,7 +916,7 @@ return NO;
             double rotateElapsed = _buildRotateTouch ? CACurrentMediaTime() - _buildRotateStartTime : -1.0;
             NSLog(@"[C4_TOUCH] ANCHOR END: rotateTouch=%d elapsed=%.3f cancelledBefore=%d",
                   _buildRotateTouch != nil, rotateElapsed, _buildPlacementCancelled);
-            if (_buildRotateTouch && rotateElapsed >= 0.30) {
+            if (!_buildPlacementCancelled && _buildRotateTouch && rotateElapsed >= 0.50) {
                 _buildPlacementCancelled = YES;
                 NSLog(@"[C4_TOUCH] SECOND HOLD: CANCEL BUILD");
                 send_game_mouse(0x204, pt);

@@ -596,7 +596,7 @@ static void normalize_game_folder(NSString *gameDir) {
         @{@"key": @"1 FINGER HOLD + MOVE",   @"desc": @"Position Building Preview"},
         @{@"key": @"RELEASE 1ST FINGER",     @"desc": @"Confirm Building Placement"},
         @{@"key": @"2ND FINGER TAP",         @"desc": @"Rotate Building"},
-        @{@"key": @"2ND FINGER HOLD",        @"desc": @"Cancel Build (300 ms)"},
+        @{@"key": @"2ND FINGER HOLD",        @"desc": @"Cancel Build (500 ms)"},
         @{@"key": @"3RD FINGER TOUCH",       @"desc": @"Cancel Build Immediately"},
         @{@"key": @"2 FINGER DRAG",          @"desc": @"Pan Camera"},
         @{@"key": @"2 FINGER PINCH",         @"desc": @"Zoom Camera"},
