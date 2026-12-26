@@ -258,7 +258,7 @@ static void normalize_game_folder(NSString *gameDir) {
 
 - (void)onToggleControlsRollout {
     self.controlsOpen = !self.controlsOpen;
-    [self.controlsToggleBtn setTitle:(self.controlsOpen ? @"TOUCH CONTROLS  ▴" : @"TOUCH CONTROLS  ▾")
+    [self.controlsToggleBtn setTitle:(self.controlsOpen ? @"TOUCH & PENCIL CONTROLS  ▴" : @"TOUCH & PENCIL CONTROLS  ▾")
                             forState:UIControlStateNormal];
     [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.controlsListStack.hidden = !self.controlsOpen;
@@ -682,31 +682,112 @@ static void normalize_game_folder(NSString *gameDir) {
     self.fileLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     [bottomStack addArrangedSubview:self.fileLabel];
 
-    UIView *sep = [[UIView alloc] init];
-    sep.backgroundColor = [UIColor colorWithRed:0.62 green:0.48 blue:0.22 alpha:0.5];
-    [sep.heightAnchor constraintEqualToConstant:1.0].active = YES;
-    [bottomStack addArrangedSubview:sep];
+    [leftColumn addArrangedSubview:topBox];
+    [leftColumn addArrangedSubview:bottomBox];
+
+    UIView *controlsBox = [[UIView alloc] init];
+    controlsBox.translatesAutoresizingMaskIntoConstraints = NO;
+    controlsBox.backgroundColor = [UIColor colorWithRed:0.11 green:0.07 blue:0.04 alpha:0.94];
+    controlsBox.layer.cornerRadius = 11.0 * s;
+    controlsBox.layer.borderWidth = 1.6;
+    controlsBox.layer.borderColor = [UIColor colorWithRed:0.84 green:0.66 blue:0.28 alpha:0.90].CGColor;
+    controlsBox.layer.shadowColor = UIColor.blackColor.CGColor;
+    controlsBox.layer.shadowOpacity = 0.45;
+    controlsBox.layer.shadowRadius = 10.0;
+    controlsBox.layer.shadowOffset = CGSizeMake(0, 4);
+    [self.view addSubview:controlsBox];
+
+    UIStackView *controlsBoxStack = [[UIStackView alloc] init];
+    controlsBoxStack.translatesAutoresizingMaskIntoConstraints = NO;
+    controlsBoxStack.axis = UILayoutConstraintAxisVertical;
+    controlsBoxStack.spacing = round(8.0 * s);
+    controlsBoxStack.alignment = UIStackViewAlignmentFill;
+    [controlsBox addSubview:controlsBoxStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [controlsBoxStack.topAnchor constraintEqualToAnchor:controlsBox.topAnchor constant:round(6.0 * s)],
+        [controlsBoxStack.bottomAnchor constraintEqualToAnchor:controlsBox.bottomAnchor constant:round(-6.0 * s)],
+        [controlsBoxStack.leadingAnchor constraintEqualToAnchor:controlsBox.leadingAnchor constant:round(10.0 * s)],
+        [controlsBoxStack.trailingAnchor constraintEqualToAnchor:controlsBox.trailingAnchor constant:round(-10.0 * s)],
+    ]];
 
     self.controlsToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.controlsToggleBtn setTitle:@"TOUCH CONTROLS  ▾" forState:UIControlStateNormal];
+    [self.controlsToggleBtn setTitle:@"TOUCH & PENCIL CONTROLS  ▾" forState:UIControlStateNormal];
     [self.controlsToggleBtn setTitleColor:[UIColor colorWithRed:0.96 green:0.80 blue:0.38 alpha:1.0] forState:UIControlStateNormal];
-    self.controlsToggleBtn.titleLabel.font = [self romanFontOfSize:round(12.0 * s) bold:YES];
+    self.controlsToggleBtn.titleLabel.font = [self romanFontOfSize:round(11.5 * s) bold:YES];
     self.controlsToggleBtn.backgroundColor = [UIColor colorWithRed:0.24 green:0.16 blue:0.08 alpha:0.92];
     self.controlsToggleBtn.layer.cornerRadius = 7.0 * s;
     self.controlsToggleBtn.layer.borderWidth = 1.2;
     self.controlsToggleBtn.layer.borderColor = [UIColor colorWithRed:0.84 green:0.66 blue:0.28 alpha:0.85].CGColor;
+    self.controlsToggleBtn.contentEdgeInsets = UIEdgeInsetsMake(0, round(16.0 * s), 0, round(16.0 * s));
     [self.controlsToggleBtn.heightAnchor constraintEqualToConstant:round(28.0 * s)].active = YES;
     [self.controlsToggleBtn addTarget:self action:@selector(onToggleControlsRollout) forControlEvents:UIControlEventTouchUpInside];
-    [bottomStack addArrangedSubview:self.controlsToggleBtn];
+    [controlsBoxStack addArrangedSubview:self.controlsToggleBtn];
 
     self.controlsListStack = [[UIStackView alloc] init];
     self.controlsListStack.axis = UILayoutConstraintAxisVertical;
-    self.controlsListStack.spacing = round(5.5 * s);
+    self.controlsListStack.spacing = round(6.0 * s);
     self.controlsListStack.hidden = YES;
     self.controlsListStack.alpha = 0.0;
-    [bottomStack addArrangedSubview:self.controlsListStack];
+    [controlsBoxStack addArrangedSubview:self.controlsListStack];
 
-    NSArray *controls = @[
+    UIStackView *cols = [[UIStackView alloc] init];
+    cols.axis = UILayoutConstraintAxisHorizontal;
+    cols.spacing = round(14.0 * s);
+    cols.alignment = UIStackViewAlignmentFill;
+    [self.controlsListStack addArrangedSubview:cols];
+
+    UIStackView *touchCol = [[UIStackView alloc] init];
+    touchCol.axis = UILayoutConstraintAxisVertical;
+    touchCol.spacing = round(5.0 * s);
+    [touchCol.widthAnchor constraintEqualToConstant:round(312.0 * s)].active = YES;
+
+    UIView *vSep = [[UIView alloc] init];
+    vSep.backgroundColor = [UIColor colorWithRed:0.68 green:0.52 blue:0.24 alpha:0.55];
+    [vSep.widthAnchor constraintEqualToConstant:1.0].active = YES;
+
+    UIStackView *pencilCol = [[UIStackView alloc] init];
+    pencilCol.axis = UILayoutConstraintAxisVertical;
+    pencilCol.spacing = round(5.0 * s);
+    [pencilCol.widthAnchor constraintEqualToConstant:round(318.0 * s)].active = YES;
+
+    void (^addSection)(UIStackView *, NSString *, NSArray *, CGFloat) = ^(UIStackView *col, NSString *heading, NSArray *items, CGFloat keyW) {
+        UILabel *hdr = [[UILabel alloc] init];
+        hdr.text = heading;
+        hdr.font = [self romanFontOfSize:round(11.0 * s) bold:YES];
+        hdr.textColor = [UIColor colorWithRed:0.98 green:0.84 blue:0.46 alpha:1.0];
+        [col addArrangedSubview:hdr];
+
+        UIView *line = [[UIView alloc] init];
+        line.backgroundColor = [UIColor colorWithRed:0.68 green:0.52 blue:0.24 alpha:0.45];
+        [line.heightAnchor constraintEqualToConstant:1.0].active = YES;
+        [col addArrangedSubview:line];
+
+        for (NSDictionary *item in items) {
+            UIStackView *row = [[UIStackView alloc] init];
+            row.axis = UILayoutConstraintAxisHorizontal;
+            row.spacing = round(6.0 * s);
+            row.alignment = UIStackViewAlignmentTop;
+
+            UILabel *k = [[UILabel alloc] init];
+            k.text = item[@"key"];
+            k.font = [UIFont systemFontOfSize:round(9.5 * s) weight:UIFontWeightBold];
+            k.textColor = [UIColor colorWithRed:0.98 green:0.84 blue:0.46 alpha:1.0];
+            [k.widthAnchor constraintEqualToConstant:keyW].active = YES;
+
+            UILabel *d = [[UILabel alloc] init];
+            d.text = item[@"desc"];
+            d.font = [UIFont systemFontOfSize:round(9.5 * s) weight:UIFontWeightRegular];
+            d.textColor = [UIColor colorWithRed:0.88 green:0.84 blue:0.76 alpha:0.95];
+            d.numberOfLines = 2;
+
+            [row addArrangedSubview:k];
+            [row addArrangedSubview:d];
+            [col addArrangedSubview:row];
+        }
+    };
+
+    NSArray *touchControls = @[
         @{@"key": @"1 FINGER TAP",           @"desc": @"Select / Interact"},
         @{@"key": @"1 FINGER HOLD + MOVE",   @"desc": @"Position Building Preview"},
         @{@"key": @"RELEASE 1ST FINGER",     @"desc": @"Confirm Building Placement"},
@@ -717,30 +798,25 @@ static void normalize_game_folder(NSString *gameDir) {
         @{@"key": @"2 FINGER PINCH",         @"desc": @"Zoom Camera"},
         @{@"key": @"2 FINGER HOLD + 1 DRAG", @"desc": @"Rotate / Tilt Camera"}
     ];
-    for (NSDictionary *item in controls) {
-        UIStackView *row = [[UIStackView alloc] init];
-        row.axis = UILayoutConstraintAxisHorizontal;
-        row.spacing = round(6.0 * s);
 
-        UILabel *k = [[UILabel alloc] init];
-        k.text = item[@"key"];
-        k.font = [UIFont systemFontOfSize:round(9.8 * s) weight:UIFontWeightBold];
-        k.textColor = [UIColor colorWithRed:0.98 green:0.84 blue:0.46 alpha:1.0];
-        [k.widthAnchor constraintEqualToConstant:round(146.0 * s)].active = YES;
+    NSArray *pencilControls = @[
+        @{@"key": @"AUTO-DETECT",         @"desc": @"Tap Screen to Enable Pencil Mode"},
+        @{@"key": @"PENCIL TAP",          @"desc": @"Select / Confirm Parked Building"},
+        @{@"key": @"PENCIL DRAG (MAP)",   @"desc": @"Pan Camera (1-Handed)"},
+        @{@"key": @"PENCIL DRAG (BUILD)", @"desc": @"Park Preview / Drag Road"},
+        @{@"key": @"PENCIL HOLD (0.65s)", @"desc": @"Right-Click (Outside Build)"},
+        @{@"key": @"PENCIL HOLD (1.1s)",  @"desc": @"Cancel Active Build"},
+        @{@"key": @"BARREL DOUBLE-TAP",   @"desc": @"Rotate Building (R) / Cancel"},
+        @{@"key": @"LEFT TOOLBAR",        @"desc": @"✓  ✕  R  +/−  ↺/↻  ❚❚"},
+        @{@"key": @"HOLD ▴/▾ (0.6s)",     @"desc": @"Disable Pencil Mode"}
+    ];
 
-        UILabel *d = [[UILabel alloc] init];
-        d.text = item[@"desc"];
-        d.font = [UIFont systemFontOfSize:round(9.8 * s) weight:UIFontWeightRegular];
-        d.textColor = [UIColor colorWithRed:0.88 green:0.84 blue:0.76 alpha:0.95];
-        d.numberOfLines = 2;
+    addSection(touchCol, @"TOUCH CONTROLS", touchControls, round(140.0 * s));
+    addSection(pencilCol, @"APPLE PENCIL", pencilControls, round(134.0 * s));
 
-        [row addArrangedSubview:k];
-        [row addArrangedSubview:d];
-        [self.controlsListStack addArrangedSubview:row];
-    }
-
-    [leftColumn addArrangedSubview:topBox];
-    [leftColumn addArrangedSubview:bottomBox];
+    [cols addArrangedSubview:touchCol];
+    [cols addArrangedSubview:vSep];
+    [cols addArrangedSubview:pencilCol];
 
     UIView *graphicsPanel = [self makeGraphicsPanel];
     self.settingsDrawer = graphicsPanel;
@@ -769,6 +845,8 @@ static void normalize_game_folder(NSString *gameDir) {
         [titleLbl.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:round(3.0 * s)],
         [subLbl.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [controlsBox.topAnchor constraintEqualToAnchor:subLbl.bottomAnchor constant:round(8.0 * s)],
+        [controlsBox.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [leftColumn.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:round(20.0 * s)],
         [leftColumn.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor constant:round(28.0 * s)],
         [leftColumn.widthAnchor constraintEqualToConstant:round(355.0 * s)],

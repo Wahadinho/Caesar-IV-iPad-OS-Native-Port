@@ -400,7 +400,7 @@ int port_wait_event(double s) {
 
 @end
 
-@interface GameViewController : UIViewController <UIGestureRecognizerDelegate, UITextFieldDelegate>
+@interface GameViewController : UIViewController <UIGestureRecognizerDelegate, UITextFieldDelegate, UIPencilInteractionDelegate>
 @property (nonatomic, strong) GameMetalView *metalView;
 @property (nonatomic, strong) C4KeyboardField *keyboardField;
 - (void)ensureKeyboardOverlay;
@@ -535,6 +535,26 @@ static BOOL c4_send_text_character(unichar ch) {
     CGPoint _buildCancelStartPt;
     NSTimeInterval _buildRotateStartTime;
     NSTimeInterval _buildCancelStartTime;
+
+    /* C4_APPLE_PENCIL_SUPPORT */
+    BOOL _pencilModeEnabled;
+    BOOL _pencilPromptDismissed;
+    BOOL _pencilToolbarCollapsed;
+    UIView *_pencilPromptBanner;
+    UIView *_pencilToolbar;
+    UIStackView *_pencilStack;
+    UIButton *_pencilConfirmBtn;
+    UIButton *_pencilCancelBtn;
+    UIButton *_pencilCollapseBtn;
+    UITouch *_pencilTouch;
+    CGPoint _pencilStartPt;
+    CGPoint _pencilLastPt;
+    BOOL _pencilMoved;
+    BOOL _pencilPanning;
+    BOOL _pencilHoldCancelled;
+    NSUInteger _pencilHoldToken;
+    BOOL _pencilParkedValid;
+    CGPoint _pencilParkedPt;
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -699,6 +719,8 @@ replacementString:(NSString *)string {
     tap2.cancelsTouchesInView = NO;
     [self.metalView addGestureRecognizer:tap2];
 
+    [self c4_setupPencilSupport];
+
 
 }
 
@@ -721,6 +743,24 @@ return NO;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *t in touches) {
+        if (t.type == UITouchTypePencil) {
+            if (!_pencilModeEnabled && !_pencilPromptDismissed) {
+                [self c4_showPencilPrompt];
+            }
+            if (_pencilModeEnabled) {
+                [self c4_pencilTouchesBegan:t];
+                [super touchesBegan:touches withEvent:event];
+                return;
+            }
+        }
+    }
+    if (_pencilModeEnabled && _pencilTouch != nil) {
+        /* Palm rejection while Apple Pencil is active */
+        [super touchesBegan:touches withEvent:event];
+        return;
+    }
+
     NSSet<UITouch *> *all = [event touchesForView:self.metalView];
     NSArray<UITouch *> *list = all.allObjects;
 
@@ -828,6 +868,14 @@ return NO;
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_pencilModeEnabled && _pencilTouch != nil) {
+        if ([touches containsObject:_pencilTouch]) {
+            [self c4_pencilTouchesMoved:_pencilTouch];
+        }
+        [super touchesMoved:touches withEvent:event];
+        return;
+    }
+
     NSSet<UITouch *> *all = [event touchesForView:self.metalView];
     NSArray<UITouch *> *list = all.allObjects;
 
@@ -937,6 +985,14 @@ return NO;
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_pencilModeEnabled && _pencilTouch != nil) {
+        if ([touches containsObject:_pencilTouch]) {
+            [self c4_pencilTouchesEnded:_pencilTouch];
+        }
+        [super touchesEnded:touches withEvent:event];
+        return;
+    }
+
     NSSet<UITouch *> *all = [event touchesForView:self.metalView];
     NSUInteger remaining = all.count;
     for (UITouch *t in touches) {
@@ -1057,6 +1113,26 @@ return NO;
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_pencilModeEnabled && _pencilTouch != nil) {
+        if (![touches containsObject:_pencilTouch]) {
+            /* Isolated palm-rejection cancel: never interrupt active Pencil stroke */
+            [super touchesCancelled:touches withEvent:event];
+            return;
+        }
+        _pencilHoldToken++;
+        if (_buildDragging && _buildMouseDownSent) {
+            CGPoint pt = [_pencilTouch locationInView:self.metalView];
+            send_game_mouse(0x202, pt);
+        }
+        _pencilTouch = nil;
+        _pencilMoved = NO;
+        _pencilPanning = NO;
+        _pencilHoldCancelled = NO;
+        _buildDragging = NO;
+        _buildMouseDownSent = NO;
+        [super touchesCancelled:touches withEvent:event];
+        return;
+    }
     NSLog(@"[C4_TOUCH] CANCELLED: touches=%lu dragging=%d down=%d anchor=%p",
           (unsigned long)touches.count, _buildDragging,
           _buildMouseDownSent, _buildAnchorTouch);
@@ -1093,6 +1169,403 @@ return NO;
 }
 
 - (void)onRotation:(UIRotationGestureRecognizer *)g { (void)g; }
+
+#pragma mark - Apple Pencil Mode & Compact Roman Marble Toolbar
+
+- (void)c4_setupPencilSupport {
+    UIPencilInteraction *pi = [[UIPencilInteraction alloc] init];
+    pi.delegate = self;
+    [self.view addInteraction:pi];
+}
+
+- (void)c4_commitBuildClickAt:(CGPoint)pt {
+    send_game_mouse(0x200, pt);
+    if (g_buildMouseUpPending) {
+        g_buildMouseUpPending = NO;
+        send_game_mouse(0x202, g_buildMouseUpPoint);
+    }
+    g_buildMouseDownTime = CACurrentMediaTime();
+    g_buildMouseUpPoint = pt;
+    g_buildMouseUpDeadline = g_buildMouseDownTime + 0.050;
+    g_buildMouseUpPending = YES;
+    send_game_mouse(0x201, pt);
+}
+
+- (void)c4_cancelBuildAction {
+    CGPoint pt = _pencilParkedValid
+        ? _pencilParkedPt
+        : CGPointMake(self.metalView.bounds.size.width * 0.5, self.metalView.bounds.size.height * 0.5);
+    _pencilParkedValid = NO;
+    [self c4_updateConfirmHighlight];
+    send_game_mouse(0x200, pt);
+    send_game_mouse(0x204, pt);
+    send_game_mouse(0x205, pt);
+    [self c4_flashCancelButton];
+}
+
+- (void)c4_flashCancelButton {
+    UIButton *btn = _pencilCancelBtn;
+    if (!btn) return;
+    btn.layer.borderColor = [UIColor colorWithRed:0.95 green:0.32 blue:0.25 alpha:1.0].CGColor;
+    btn.layer.borderWidth = 1.8;
+    __weak UIButton *weakBtn = btn;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIButton *b = weakBtn;
+        if (!b) return;
+        b.layer.borderColor = [UIColor colorWithRed:0.82 green:0.68 blue:0.36 alpha:0.85].CGColor;
+        b.layer.borderWidth = 1.0;
+    });
+}
+
+- (void)c4_updateConfirmHighlight {
+    if (!_pencilConfirmBtn) return;
+    BOOL active = _pencilParkedValid && (port_build_tool_kind() == 1);
+    _pencilConfirmBtn.alpha = active ? 1.0 : 0.45;
+    _pencilConfirmBtn.layer.borderColor = active
+        ? [UIColor colorWithRed:0.98 green:0.84 blue:0.42 alpha:1.0].CGColor
+        : [UIColor colorWithRed:0.82 green:0.68 blue:0.36 alpha:0.65].CGColor;
+    _pencilConfirmBtn.layer.borderWidth = active ? 1.6 : 1.0;
+}
+
+- (void)c4_showPencilPrompt {
+    if (_pencilPromptBanner) return;
+    UIView *banner = [[UIView alloc] init];
+    banner.translatesAutoresizingMaskIntoConstraints = NO;
+    banner.backgroundColor = [UIColor colorWithRed:0.10 green:0.08 blue:0.06 alpha:0.92];
+    banner.layer.cornerRadius = 10.0;
+    banner.layer.borderWidth = 1.2;
+    banner.layer.borderColor = [UIColor colorWithRed:0.82 green:0.68 blue:0.36 alpha:0.90].CGColor;
+
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.translatesAutoresizingMaskIntoConstraints = NO;
+    lbl.text = @"Apple Pencil detected — Enable Pencil Mode?";
+    lbl.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:0.75 alpha:1.0];
+    lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+
+    UIButton *en = [UIButton buttonWithType:UIButtonTypeSystem];
+    en.translatesAutoresizingMaskIntoConstraints = NO;
+    [en setTitle:@"Enable" forState:UIControlStateNormal];
+    [en setTitleColor:[UIColor colorWithRed:0.10 green:0.08 blue:0.05 alpha:1.0] forState:UIControlStateNormal];
+    en.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    en.backgroundColor = [UIColor colorWithRed:0.86 green:0.70 blue:0.34 alpha:1.0];
+    en.layer.cornerRadius = 6.0;
+    en.contentEdgeInsets = UIEdgeInsetsMake(4, 10, 4, 10);
+    [en addTarget:self action:@selector(c4_onEnablePencil:) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *no = [UIButton buttonWithType:UIButtonTypeSystem];
+    no.translatesAutoresizingMaskIntoConstraints = NO;
+    [no setTitle:@"Not Now" forState:UIControlStateNormal];
+    [no setTitleColor:[UIColor colorWithWhite:0.78 alpha:1.0] forState:UIControlStateNormal];
+    no.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    no.contentEdgeInsets = UIEdgeInsetsMake(4, 8, 4, 8);
+    [no addTarget:self action:@selector(c4_onDismissPencilPrompt:) forControlEvents:UIControlEventTouchUpInside];
+
+    [banner addSubview:lbl];
+    [banner addSubview:en];
+    [banner addSubview:no];
+    [self.view addSubview:banner];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [banner.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:10],
+        [banner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [lbl.leadingAnchor constraintEqualToAnchor:banner.leadingAnchor constant:12],
+        [lbl.centerYAnchor constraintEqualToAnchor:banner.centerYAnchor],
+        [en.leadingAnchor constraintEqualToAnchor:lbl.trailingAnchor constant:12],
+        [en.topAnchor constraintEqualToAnchor:banner.topAnchor constant:6],
+        [en.bottomAnchor constraintEqualToAnchor:banner.bottomAnchor constant:-6],
+        [no.leadingAnchor constraintEqualToAnchor:en.trailingAnchor constant:6],
+        [no.trailingAnchor constraintEqualToAnchor:banner.trailingAnchor constant:-10],
+        [no.centerYAnchor constraintEqualToAnchor:banner.centerYAnchor],
+    ]];
+    _pencilPromptBanner = banner;
+}
+
+- (void)c4_onEnablePencil:(id)sender {
+    (void)sender;
+    _pencilModeEnabled = YES;
+    _pencilPromptDismissed = YES;
+    [_pencilPromptBanner removeFromSuperview];
+    _pencilPromptBanner = nil;
+    [self c4_showPencilToolbar];
+}
+
+- (void)c4_onDismissPencilPrompt:(id)sender {
+    (void)sender;
+    _pencilPromptDismissed = YES;
+    [_pencilPromptBanner removeFromSuperview];
+    _pencilPromptBanner = nil;
+}
+
+- (UIButton *)c4_makeMarbleButton:(NSString *)title tag:(NSInteger)tag {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    b.tag = tag;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithRed:0.96 green:0.89 blue:0.70 alpha:1.0] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightBold];
+    b.backgroundColor = [UIColor colorWithRed:0.15 green:0.12 blue:0.09 alpha:0.90];
+    b.layer.cornerRadius = 6.0;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithRed:0.82 green:0.68 blue:0.36 alpha:0.85].CGColor;
+    [b.widthAnchor constraintEqualToConstant:30.0].active = YES;
+    [b.heightAnchor constraintEqualToConstant:30.0].active = YES;
+    [b addTarget:self action:@selector(c4_onPencilToolbarBtn:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)c4_showPencilToolbar {
+    if (_pencilToolbar) {
+        _pencilToolbar.hidden = NO;
+        return;
+    }
+    UIView *bar = [[UIView alloc] init];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.backgroundColor = [UIColor colorWithRed:0.08 green:0.06 blue:0.05 alpha:0.78];
+    bar.layer.cornerRadius = 8.0;
+    bar.layer.borderWidth = 1.0;
+    bar.layer.borderColor = [UIColor colorWithRed:0.76 green:0.62 blue:0.32 alpha:0.70].CGColor;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 4.0;
+    stack.alignment = UIStackViewAlignmentCenter;
+
+    _pencilConfirmBtn  = [self c4_makeMarbleButton:@"✓" tag:1];
+    _pencilCancelBtn   = [self c4_makeMarbleButton:@"✕" tag:2];
+    UIButton *rotBld   = [self c4_makeMarbleButton:@"R" tag:3];
+    UIButton *zoomIn   = [self c4_makeMarbleButton:@"+" tag:4];
+    UIButton *zoomOut  = [self c4_makeMarbleButton:@"−" tag:5];
+    UIButton *camL     = [self c4_makeMarbleButton:@"↺" tag:6];
+    UIButton *camR     = [self c4_makeMarbleButton:@"↻" tag:7];
+    UIButton *pause    = [self c4_makeMarbleButton:@"❚❚" tag:8];
+    _pencilCollapseBtn = [self c4_makeMarbleButton:@"▴" tag:9];
+
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(c4_onCollapseLongPress:)];
+    lp.minimumPressDuration = 0.60;
+    [_pencilCollapseBtn addGestureRecognizer:lp];
+
+    for (UIButton *b in @[_pencilCollapseBtn, _pencilConfirmBtn, _pencilCancelBtn, rotBld, zoomIn, zoomOut, camL, camR, pause]) {
+        [stack addArrangedSubview:b];
+    }
+
+    [bar addSubview:stack];
+    [self.view addSubview:bar];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:10],
+        [bar.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],
+        [stack.topAnchor constraintEqualToAnchor:bar.topAnchor constant:4],
+        [stack.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-4],
+        [stack.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:4],
+        [stack.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-4],
+    ]];
+
+    _pencilToolbar = bar;
+    _pencilStack = stack;
+    _pencilToolbarCollapsed = NO;
+    [self c4_updateConfirmHighlight];
+}
+
+- (void)c4_onCollapseLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _pencilModeEnabled = NO;
+        _pencilParkedValid = NO;
+        _pencilToolbar.hidden = YES;
+    }
+}
+
+- (void)c4_onPencilToolbarBtn:(UIButton *)sender {
+    switch (sender.tag) {
+        case 1: /* Confirm parked building */
+            if (_pencilParkedValid && port_build_tool_kind() == 1) {
+                [self c4_commitBuildClickAt:_pencilParkedPt];
+                _pencilParkedValid = NO;
+                [self c4_updateConfirmHighlight];
+            }
+            break;
+        case 2: /* Cancel / Right-click */
+            [self c4_cancelBuildAction];
+            break;
+        case 3: /* Rotate building (R) */
+            if (_pencilParkedValid) send_game_mouse(0x200, _pencilParkedPt);
+            send_tap_key('R', 19);
+            break;
+        case 4: /* Zoom in */
+            port_pinch(1.18);
+            break;
+        case 5: /* Zoom out */
+            port_pinch(0.84);
+            break;
+        case 6: /* Rotate 3D camera left */
+            port_twist(18.0);
+            break;
+        case 7: /* Rotate 3D camera right */
+            port_twist(-18.0);
+            break;
+        case 8: /* Pause (P) */
+            send_tap_key('P', 0x19);
+            break;
+        case 9: /* Collapse / Expand */
+            _pencilToolbarCollapsed = !_pencilToolbarCollapsed;
+            for (UIView *v in _pencilStack.arrangedSubviews) {
+                if (v != _pencilCollapseBtn) v.hidden = _pencilToolbarCollapsed;
+            }
+            [_pencilCollapseBtn setTitle:(_pencilToolbarCollapsed ? @"▾" : @"▴") forState:UIControlStateNormal];
+            break;
+    }
+}
+
+- (void)c4_pencilTouchesBegan:(UITouch *)t {
+    CGPoint pt = [t locationInView:self.metalView];
+    _pencilTouch = t;
+    _pencilStartPt = pt;
+    _pencilLastPt = pt;
+    _pencilMoved = NO;
+    _pencilPanning = NO;
+    _pencilHoldCancelled = NO;
+    _buildDragging = NO;
+    _buildMouseDownSent = NO;
+
+    int kind = port_build_tool_kind();
+    if (kind == 1 || kind == 2) {
+        /* Ne pomeraj parkiranu zgradu dok ne krene drag (> 8 pt) */
+        if (!(kind == 1 && _pencilParkedValid)) {
+            send_game_mouse(0x200, pt);
+        }
+        NSUInteger tok = ++_pencilHoldToken;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.10 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            typeof(self) st = weakSelf;
+            if (!st) return;
+            if (st->_pencilTouch != nil && st->_pencilHoldToken == tok && !st->_pencilMoved) {
+                st->_pencilHoldCancelled = YES;
+                [st c4_cancelBuildAction];
+            }
+        });
+    } else {
+        _pencilParkedValid = NO;
+        [self c4_updateConfirmHighlight];
+        send_game_mouse(0x200, pt);
+        NSUInteger tok = ++_pencilHoldToken;
+        CGPoint holdPt = pt;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            typeof(self) st = weakSelf;
+            if (!st) return;
+            if (st->_pencilTouch != nil && st->_pencilHoldToken == tok && !st->_pencilMoved) {
+                st->_pencilHoldCancelled = YES;
+                send_game_mouse(0x200, holdPt);
+                send_game_mouse(0x204, holdPt);
+                send_game_mouse(0x205, holdPt);
+                [st c4_flashCancelButton];
+            }
+        });
+    }
+}
+
+- (void)c4_pencilTouchesMoved:(UITouch *)t {
+    CGPoint pt = [t locationInView:self.metalView];
+    double dist = hypot(pt.x - _pencilStartPt.x, pt.y - _pencilStartPt.y);
+    int kind = port_build_tool_kind();
+
+    if (!_pencilMoved && dist > 8.0) {
+        _pencilMoved = YES;
+        _pencilHoldToken++;
+    }
+
+    if (kind == 1) {
+        if (_pencilMoved) {
+            _pencilParkedValid = YES;
+            _pencilParkedPt = pt;
+            send_game_mouse(0x200, pt);
+            [self c4_updateConfirmHighlight];
+        }
+    } else if (kind == 2) {
+        if (!_buildDragging && dist > 10.0) {
+            _buildDragging = YES;
+            send_game_mouse(0x200, _pencilStartPt);
+            send_game_mouse(0x201, _pencilStartPt);
+            _buildMouseDownSent = YES;
+        }
+        if (_buildDragging) {
+            send_game_mouse(0x200, pt);
+        }
+    } else {
+        if (!_pencilPanning && dist > 10.0) {
+            _pencilPanning = YES;
+            port_slide(1, 0, 0, 0, self.metalView.bounds.size.height);
+        }
+        if (_pencilPanning) {
+            double dx = pt.x - _pencilLastPt.x;
+            double dy = pt.y - _pencilLastPt.y;
+            port_slide(0, 0, dx, dy, self.metalView.bounds.size.height);
+        }
+    }
+    _pencilLastPt = pt;
+}
+
+- (void)c4_pencilTouchesEnded:(UITouch *)t {
+    CGPoint pt = [t locationInView:self.metalView];
+    _pencilHoldToken++;
+    int kind = port_build_tool_kind();
+
+    if (!_pencilHoldCancelled) {
+        if (kind == 1) {
+            if (_pencilMoved) {
+                /* Park building preview for rotation/adjustment/confirm */
+                _pencilParkedValid = YES;
+                _pencilParkedPt = pt;
+                send_game_mouse(0x200, pt);
+                [self c4_updateConfirmHighlight];
+            } else {
+                /* Short tap: confirm parked building if near it, or quick-place at tap */
+                CGPoint target = (_pencilParkedValid && hypot(pt.x - _pencilParkedPt.x, pt.y - _pencilParkedPt.y) < 140.0)
+                    ? _pencilParkedPt : pt;
+                [self c4_commitBuildClickAt:target];
+                _pencilParkedValid = NO;
+                [self c4_updateConfirmHighlight];
+            }
+        } else if (kind == 2) {
+            if (_buildDragging) {
+                send_game_mouse(0x200, pt);
+                if (_buildMouseDownSent) send_game_mouse(0x202, pt);
+            } else {
+                send_game_mouse(0x200, pt);
+                send_game_mouse(0x201, pt);
+                send_game_mouse(0x202, pt);
+            }
+        } else {
+            if (!_pencilPanning) {
+                send_game_mouse(0x200, pt);
+                send_game_mouse(0x201, pt);
+                send_game_mouse(0x202, pt);
+            }
+        }
+    }
+
+    _pencilTouch = nil;
+    _pencilMoved = NO;
+    _pencilPanning = NO;
+    _pencilHoldCancelled = NO;
+    _buildDragging = NO;
+    _buildMouseDownSent = NO;
+}
+
+- (void)pencilInteractionDidTap:(UIPencilInteraction *)interaction {
+    (void)interaction;
+    if (!_pencilModeEnabled) return;
+    if (port_build_tool_kind() == 1) {
+        if (_pencilParkedValid) send_game_mouse(0x200, _pencilParkedPt);
+        send_tap_key('R', 19);
+    } else {
+        [self c4_cancelBuildAction];
+    }
+}
 
 @end
 

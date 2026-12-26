@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.3 (2026-12-26) — Apple Pencil Mode, Vertical Roman Toolbar & Launcher Controls
+
+### Apple Pencil Support
+- Added automatic Apple Pencil detection (`UITouchTypePencil`) with a non-intrusive top prompt banner to enable Pencil Mode on demand.
+- Implemented isolated `touchesCancelled:` palm rejection so resting your hand never interrupts active Pencil strokes or drags.
+- Added 1-handed **Park → Rotate → Confirm** building placement: dragging parks the building preview in place without shifting on touch-down, tapping `R` (or barrel Double-Tap via `UIPencilInteraction`) rotates in place, and tapping within a `140 pt` radius (or `✓`) confirms construction without pixel-hunting.
+- Added 1-handed Pencil drag camera panning outside build mode, `0.65s` long-tap right-click outside build mode, `1.1s` hold-to-cancel during active builds, and classic drag-to-build for roads.
+- Added a compact `30×30` vertical Roman marble toolbar pinned along the left margin (clear of the game's top menu) with collapse/expand (`▴`/`▾`, `0.6s` hold to disable Pencil Mode), `✓`, `✕`, `R` (rotate building), `+`/`−` (zoom), `↺`/`↻` (rotate 3D camera), and `❚❚` (pause).
+
+### Launcher UI
+- Moved `TOUCH & PENCIL CONTROLS ▾` into a top-margin collapsible dropdown panel below the subtitle with a 2-column layout covering both **Touch Controls** and **Apple Pencil** gestures.
+- Kept the left Install/Play column vertically centered along the left margin.
+
 ## v1.0.2 (2026-12-26) — 1-Pass CAS Upscaler, GOG Installer Fix & Launcher Overhaul
 
 ### Installer & Setup

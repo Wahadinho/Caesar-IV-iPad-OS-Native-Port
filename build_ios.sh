@@ -69,7 +69,7 @@ xcrun --sdk iphoneos clang++ -std=c++17 -O2 -arch arm64 -miphoneos-version-min=1
 
 echo "3/4 Linkovanje iOS binarnog fajla..."
 APP="work/ios/Payload/Caesar IV.app"
-rm -rf "work/ios/Payload" "Caesar_IV_Lite_iPadOS_v1.0.2.ipa"
+rm -rf "work/ios/Payload" "Caesar_IV_Lite_iPadOS_v1.0.3.ipa"
 mkdir -p "$APP/Frameworks"
 
 cp -f work/ios/libd3d9.dylib "$APP/Frameworks/libd3d9.dylib"
@@ -93,7 +93,7 @@ $CC -Wl,-no_compact_unwind -Wl,-stack_size,0x10000000 \
     work/ios_deps/lib/libboost_random.a \
     -lz -lbz2 -liconv -lxml2 -lc++
 
-echo "4/4 Pakovanje Caesar_IV_Lite_iPadOS_v1.0.2.ipa..."
+echo "4/4 Pakovanje Caesar_IV_Lite_iPadOS_v1.0.3.ipa..."
 cp -f port/Info_ios.plist "$APP/Info.plist"
 cp -f Launcher/*.jpeg Launcher/*.jpg "$APP/" 2>/dev/null || true
 cp -f third_party/cinzel/Cinzel-Black.ttf "$APP/" 2>/dev/null || true
@@ -104,9 +104,9 @@ if [ -f "$ICON" ]; then
     sips -s format png -z 180 180 "$ICON" --out "$APP/AppIcon.png" >/dev/null 2>&1 || true
 fi
 
-(cd work/ios && zip -qr ../../Caesar_IV_Lite_iPadOS_v1.0.2.ipa Payload)
-ls -lh Caesar_IV_Lite_iPadOS_v1.0.2.ipa
-echo "USPEH! Caesar_IV_Lite_iPadOS_v1.0.2.ipa je spreman za instalaciju na iPad!"
+(cd work/ios && zip -qr ../../Caesar_IV_Lite_iPadOS_v1.0.3.ipa Payload)
+ls -lh Caesar_IV_Lite_iPadOS_v1.0.3.ipa
+echo "USPEH! Caesar_IV_Lite_iPadOS_v1.0.3.ipa je spreman za instalaciju na iPad!"
 
 [ -f d3dx9_29.dll ] && cp -f d3dx9_29.dll "$APP/"
 [ -f mtld3d_shaders.bin ] && cp -f mtld3d_shaders.bin "$APP/"
