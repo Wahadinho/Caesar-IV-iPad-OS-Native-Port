@@ -213,8 +213,14 @@ static void load_dlls(void) {
         snprintf(mdir, sizeof mdir, "%s/game/Miles", docs_folder);
         if (!find_icase_in_dir(gdir, bn, path, sizeof path) &&
             !find_icase_in_dir(mdir, bn, path, sizeof path) &&
-            !(!strncasecmp(bn, "mssmp3", 6) && (find_icase_in_dir(mdir, "mssmp3.asi", path, sizeof path) || find_icase_in_dir(gdir, "mssmp3.asi", path, sizeof path))))
-            snprintf(path, sizeof path, "%s/%s", gdir, bn);
+            !(!strncasecmp(bn, "mssmp3", 6) && (find_icase_in_dir(mdir, "mssmp3.asi", path, sizeof path) || find_icase_in_dir(gdir, "mssmp3.asi", path, sizeof path)))) {
+            NSString *resPath = [[NSBundle mainBundle] pathForResource:@(bn) ofType:nil];
+            if (resPath && [[NSFileManager defaultManager] fileExistsAtPath:resPath]) {
+                strlcpy(path, resPath.UTF8String, sizeof path);
+            } else {
+                snprintf(path, sizeof path, "%s/%s", gdir, bn);
+            }
+        }
         uint32_t orig_base = 0, target_base = 0;
         if (!strcasecmp(port_dlls[i].name, "d3dx9_29")) target_base = 0x51000000u;
         else if (!strcasecmp(port_dlls[i].name, "mssmp3")) target_base = 0x22000000u;
@@ -281,6 +287,26 @@ void c4_save_fps_cap_setting(int v) {
     [NSUserDefaults.standardUserDefaults setInteger:v forKey:@"c4_fps_cap"];
     [NSUserDefaults.standardUserDefaults synchronize];
 }
+int c4_upscaler_setting(void) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    if (![ud objectForKey:@"c4_upscaler"]) return 0; /* 0=Off, 1=CAS 2x, 2=MFX 1.5x, 3=MFX 2x */
+    NSInteger v = [ud integerForKey:@"c4_upscaler"];
+    return (v >= 0 && v <= 3) ? (int)v : 0;
+}
+void c4_save_upscaler_setting(int v) {
+    if (v < 0 || v > 3) v = 0;
+    [NSUserDefaults.standardUserDefaults setInteger:v forKey:@"c4_upscaler"];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+int c4_shadow_map_setting(void) {
+    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:@"c4_shadow_map"];
+    return (v == 1024) ? 1024 : 512;
+}
+void c4_save_shadow_map_setting(int v) {
+    v = (v == 1024) ? 1024 : 512;
+    [NSUserDefaults.standardUserDefaults setInteger:v forKey:@"c4_shadow_map"];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
 int c4_debug_log_setting(void) {
     return [NSUserDefaults.standardUserDefaults boolForKey:@"c4_debug_log"] ? 1 : 0;
 }
@@ -315,9 +341,24 @@ int port_wait_event(double s) {
 }
 
 @interface GameMetalView : UIView
+@property (nonatomic, assign) CGFloat c4TargetScale;
 @end
 @implementation GameMetalView
 + (Class)layerClass { return [CAMetalLayer class]; }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.c4TargetScale > 0.0) {
+        self.contentScaleFactor = self.c4TargetScale;
+        self.layer.contentsScale = self.c4TargetScale;
+    }
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.c4TargetScale > 0.0) {
+        self.contentScaleFactor = self.c4TargetScale;
+        self.layer.contentsScale = self.c4TargetScale;
+    }
+}
 @end
 
 
@@ -616,9 +657,34 @@ replacementString:(NSString *)string {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
-    self.metalView = [[GameMetalView alloc] initWithFrame:self.view.bounds];
-    self.metalView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.metalView.contentScaleFactor = UIScreen.mainScreen.scale;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    GameMetalView *mv = [[GameMetalView alloc] initWithFrame:self.view.bounds];
+    mv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    extern void c4_ios_target_res(int *w, int *h);
+    int tw = 0, th = 0;
+    c4_ios_target_res(&tw, &th);
+    CGFloat nativeScale = UIScreen.mainScreen.scale;
+    CGFloat bwPt = MAX(self.view.bounds.size.width, self.view.bounds.size.height);
+    CGFloat bhPt = MIN(self.view.bounds.size.width, self.view.bounds.size.height);
+    CGFloat targetScale = nativeScale;
+    if (tw > 0 && th > 0 && bwPt > 0 && bhPt > 0) {
+        CGFloat s = ((CGFloat)tw / bwPt + (CGFloat)th / bhPt) * 0.5;
+        if (s >= 0.5 && s <= nativeScale + 0.01) targetScale = s;
+    }
+    int upMode = c4_upscaler_setting(); /* 0=Off, 1=CAS 2x, 2=MFX 1.5x, 3=MFX 2x */
+    if (upMode == 1) setenv("C4_PRESENT_CAS", "1", 1);
+    else unsetenv("C4_PRESENT_CAS");
+    if (upMode == 1 || upMode == 3) {
+        if (targetScale < nativeScale) targetScale = nativeScale;
+    } else if (upMode == 2) {
+        if (targetScale < 1.5 && nativeScale >= 1.5) targetScale = 1.5;
+    }
+    mv.c4TargetScale = targetScale;
+    mv.contentScaleFactor = targetScale;
+    mv.layer.contentsScale = targetScale;
+    port_log("metalView scale=%.3f (target=%dx%d bounds=%.0fx%.0f native=%.1f)",
+             targetScale, tw, th, bwPt, bhPt, nativeScale);
+    self.metalView = mv;
     self.metalView.multipleTouchEnabled = YES;
     [self.view addSubview:self.metalView];
     g_view = self.metalView;
@@ -877,6 +943,7 @@ return NO;
         if ([all containsObject:t]) remaining--;
     }
 
+    static double s_lastRotateUpTime = 0.0;
     BOOL anchorEnded = _buildAnchorTouch && [touches containsObject:_buildAnchorTouch];
 
     if (_buildAnchorTouch) {
@@ -885,18 +952,19 @@ return NO;
                 CGPoint pt = [t locationInView:self.metalView];
 
                 if (t == _buildRotateTouch) {
-                    double elapsed = CACurrentMediaTime() - _buildRotateStartTime;
+                    double now = CACurrentMediaTime();
+                    double elapsed = now - _buildRotateStartTime;
                     double dist = hypot(pt.x - _buildRotateStartPt.x,
                                         pt.y - _buildRotateStartPt.y);
                     if (elapsed >= 0.50) {
-                        _buildPlacementCancelled = YES;
-                        send_game_mouse(0x200, pt);
                         if (!_buildPlacementCancelled) {
                             _buildPlacementCancelled = YES;
+                            send_game_mouse(0x200, pt);
                             send_game_mouse(0x204, pt);
                             send_game_mouse(0x205, pt);
                         }
                     } else if (!_buildPlacementCancelled && dist <= 12.0) {
+                        s_lastRotateUpTime = now;
                         send_tap_key('R', 19);
                     }
                     _buildRotateTouch = nil;
@@ -909,19 +977,25 @@ return NO;
 
         if (anchorEnded) {
             CGPoint pt = [_buildAnchorTouch locationInView:self.metalView];
+            double now = CACurrentMediaTime();
 
             send_game_mouse(0x200, pt);
             NSLog(@"[C4_TOUCH] MOUSE UP: anchorEnded=%d remaining=%lu dragging=%d",
                   anchorEnded, (unsigned long)remaining, _buildDragging);
-            double rotateElapsed = _buildRotateTouch ? CACurrentMediaTime() - _buildRotateStartTime : -1.0;
-            NSLog(@"[C4_TOUCH] ANCHOR END: rotateTouch=%d elapsed=%.3f cancelledBefore=%d",
-                  _buildRotateTouch != nil, rotateElapsed, _buildPlacementCancelled);
-            if (!_buildPlacementCancelled && _buildRotateTouch && rotateElapsed >= 0.50) {
+            double rotateElapsed = _buildRotateTouch ? now - _buildRotateStartTime : -1.0;
+            BOOL twoFingerCancelTap = !_buildDragging &&
+                (_buildRotateTouch != nil || (now - s_lastRotateUpTime) < 0.18);
+            NSLog(@"[C4_TOUCH] ANCHOR END: rotateTouch=%d elapsed=%.3f cancelledBefore=%d twoFingerCancel=%d",
+                  _buildRotateTouch != nil, rotateElapsed, _buildPlacementCancelled, twoFingerCancelTap);
+            if (!_buildPlacementCancelled &&
+                ((_buildRotateTouch && rotateElapsed >= 0.50) || twoFingerCancelTap)) {
                 _buildPlacementCancelled = YES;
-                NSLog(@"[C4_TOUCH] SECOND HOLD: CANCEL BUILD");
+                NSLog(@"[C4_TOUCH] CANCEL BUILD (%@)",
+                      twoFingerCancelTap ? @"2-FINGER TAP" : @"SECOND HOLD");
                 send_game_mouse(0x204, pt);
                 send_game_mouse(0x205, pt);
             }
+            s_lastRotateUpTime = 0.0;
             NSLog(@"[C4_TOUCH] PLACEMENT RESULT: %@",
                   _buildPlacementCancelled ? @"CANCELLED" : @"COMMIT");
 
@@ -1075,8 +1149,16 @@ static void c4_perf_tick(void) {
         vm_deallocate(mach_task_self(), (vm_address_t)threads, tCount * sizeof(thread_t));
     }
 
-    fprintf(stderr, "[PERF] %.1fs | RAM=%.1fMB | Thermal=%s | workers=%d | pump=%.1fHz max_dt=%.1fms spikes(>35ms)=%d | CPU=%.1f%% (%u thr) | %s\n",
-            elapsed, ramMB, therm, port_worker_cap(), (double)ticks / elapsed, maxDt, spikes, totalCpu, (unsigned)tCount, topBuf);
+    extern void c4_prof_take(uint64_t out[11]);
+    uint64_t po[11] = {0};
+    c4_prof_take(po);
+    double pf_d = po[0] ? (double)po[0] : 1.0;
+    fprintf(stderr, "[PERF] %.1fs | fps=%.1f game=%.1fms cpu=%.1fms pres=%.1fms | draws=%llu rt=%llu clr=%llu cp=%llu d3d=%llu(skip=%llu) | RAM=%.1fMB | Thermal=%s | max_dt=%.1fms | %s\n",
+            elapsed, (double)po[0] / elapsed, (double)po[1] / (pf_d * 1e6), (double)po[2] / (pf_d * 1e6), (double)po[3] / (pf_d * 1e6),
+            (unsigned long long)(po[0] ? po[5] / po[0] : 0), (unsigned long long)(po[0] ? po[6] / po[0] : 0),
+            (unsigned long long)(po[0] ? po[7] / po[0] : 0), (unsigned long long)(po[0] ? po[8] / po[0] : 0),
+            (unsigned long long)(po[0] ? po[9] / po[0] : 0), (unsigned long long)(po[0] ? po[10] / po[0] : 0),
+            ramMB, therm, maxDt, topBuf);
 
     lastReport = now;
     ticks = 0;
@@ -1178,8 +1260,8 @@ static void start_game_engine(void) {
 
     char mtlCfg[320];
     snprintf(mtlCfg, sizeof(mtlCfg),
-             "memory.vramBudgetMB=%d;memory.vbibRetentionCapMB=%d;memory.pageboxPoolCapMB=%d;present.maxFps=%d",
-             vramBudget, vbibCap, pageboxCap, c4_fps_cap_setting());
+             "memory.vramBudgetMB=%d;memory.vbibRetentionCapMB=%d;memory.pageboxPoolCapMB=%d;present.maxFps=0;present.maxFrameLatency=4;adapter.spoof=nvidia",
+             vramBudget, vbibCap, pageboxCap);
     setenv("MTLD3D_CONFIG", mtlCfg, 1);
 
 
@@ -1233,7 +1315,7 @@ static void start_game_engine(void) {
     hle_call_guest(0x6ACD2E, 0, NULL);
 
     port_trackpad_init(); port_hotkeys_init(); port_animtables_init();
-    port_skeletons_init(); port_pulses_init(); port_draw_init(); port_walk_init();
+    port_skeletons_init(); port_pulses_init(); setenv("DRAW_FILTER", "1", 0); port_draw_init(); port_walk_init();
     chdir(gameDir.fileSystemRepresentation);
 
     port_log("Starting Caesar IV at %dx%d", port_screen_w, port_screen_h);

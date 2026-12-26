@@ -1,29 +1,28 @@
-/* GOG's offline installer unpacked without running it (inno.h). The installer
- * is Inno Setup 5.6.2 (u) with its data appended. Its file list puts every
- * game file into {tmp} as parts named after their MD5; GOG's script calls in
- * each entry, before_install('md5', 'path', parts) and after_install('md5',
- * packed size, size), name the file and its parts, each part a zlib stream
- * the installer stores as is. Layout and evidence: docs/game-notes.md, GOG
- * offline installer. */
+/* GOG offline installer unpacker (Inno Setup 5.5.0 (u) LZMA2/stored & 5.6.2 (u)). */
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "sdl_shim.h"
 
-#include "../third_party/lzma/LzmaDec.h"
-#include "../third_party/tinf/tinf.h"
+#include "../lzma/LzmaDec.h"
+#include "../tinf/tinf.h"
 #include "inno.h"
+#include <stdio.h>
+#include <strings.h>
+#include "../mspack/mspack.h"
 
-#define SETUP_DATA_VERSION "Inno Setup Setup Data (5.6.2) (u)"
+#define SETUP_DATA_VER_550 "Inno Setup Setup Data (5.5.0) (u)"
+#define SETUP_DATA_VER_562 "Inno Setup Setup Data (5.6.2) (u)"
+#define SETUP_HDR_STRINGS_550 31
+#define SETUP_HDR_FIXED_550 96
 #define DATA_ENTRY_SIZE 74
-/* data entry flags */
-#define CALL_FILTER 0x10
 #define CHUNK_ENCRYPTED 0x40
 #define CHUNK_COMPRESSED 0x80
-/* no part GOG writes comes near this; it only keeps a broken file from asking for gigabytes */
-#define MAX_PART (256u << 20)
+#define CHUNK_CALL_OPT 0x10
 
 typedef struct {
     SDL_IOStream *f;
@@ -58,98 +57,23 @@ static uint64_t le64(const uint8_t *p)
 static bool read_at(Setup *s, uint64_t off, void *buf, size_t n)
 {
     if (SDL_SeekIO(s->f, (Sint64)off, SDL_IO_SEEK_SET) < 0 || SDL_ReadIO(s->f, buf, n) != n)
-        return fail(s, "the installer ends early (%zu bytes at %llu)", n, (unsigned long long)off);
+        return fail(s, "installer ends early (%zu bytes at %llu)", n, (unsigned long long)off);
     return true;
 }
-
-/* ---- MD5 (RFC 1321), the hash GOG's script gives every file and part ---- */
-
-typedef struct {
-    uint32_t h[4];
-    uint64_t len;
-    uint8_t buf[64];
-} Md5;
-
-static const uint32_t md5_k[64] = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
-};
-static const uint8_t md5_r[16] = {7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21};
-
-static void md5_block(uint32_t h[4], const uint8_t *p)
-{
-    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-    for (int i = 0; i < 64; i++) {
-        uint32_t f;
-        int g;
-        switch (i / 16) {
-        case 0: f = (b & c) | (~b & d), g = i; break;
-        case 1: f = (d & b) | (~d & c), g = (5 * i + 1) % 16; break;
-        case 2: f = b ^ c ^ d, g = (3 * i + 5) % 16; break;
-        default: f = c ^ (b | ~d), g = 7 * i % 16; break;
-        }
-        uint32_t t = a + f + md5_k[i] + le32(p + 4 * g);
-        int r = md5_r[i / 16 * 4 + i % 4];
-        a = d, d = c, c = b, b += t << r | t >> (32 - r);
-    }
-    h[0] += a, h[1] += b, h[2] += c, h[3] += d;
-}
-
-static void md5_init(Md5 *m)
-{
-    *m = (Md5){{0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476}, 0, {0}};
-}
-
-static void md5_update(Md5 *m, const uint8_t *p, size_t n)
-{
-    size_t have = m->len % 64;
-    m->len += n;
-    if (have) {
-        size_t k = SDL_min(n, 64 - have);
-        memcpy(m->buf + have, p, k);
-        p += k, n -= k;
-        if (have + k < 64)
-            return;
-        md5_block(m->h, m->buf);
-    }
-    for (; n >= 64; p += 64, n -= 64)
-        md5_block(m->h, p);
-    memcpy(m->buf, p, n);
-}
-
-static void md5_hex(Md5 *m, char out[33])
-{
-    uint64_t bits = m->len * 8;
-    uint8_t pad[72] = {0x80};
-    size_t n = 64 - (m->len + 8) % 64;
-    for (int i = 0; i < 8; i++)
-        pad[n + (size_t)i] = (uint8_t)(bits >> (8 * i));
-    md5_update(m, pad, n + 8);
-    for (int i = 0; i < 16; i++)
-        snprintf(out + 2 * i, 3, "%02x", (unsigned)(m->h[i / 4] >> (8 * (i % 4))) & 0xff);
-}
-
-/* ---- the loader's offset table ---- */
 
 static bool rva_offset(const uint8_t *sec, unsigned nsec, uint32_t rva, uint32_t *off)
 {
     for (unsigned i = 0; i < nsec; i++, sec += 40) {
-        uint32_t va = le32(sec + 12), size = SDL_max(le32(sec + 8), le32(sec + 16));
-        if (rva >= va && rva - va < size) {
-            *off = rva - va + le32(sec + 20);
+        uint32_t va = le32(sec + 12), vs = le32(sec + 8), rs = le32(sec + 16), rp = le32(sec + 20);
+        uint32_t sz = vs > rs ? vs : rs;
+        if (rva >= va && rva - va < sz) {
+            *off = rp + (rva - va);
             return true;
         }
     }
     return false;
 }
 
-/* the resource directory entry with this id (any: the first) at dir below base */
 static bool resource_entry(Setup *s, uint32_t base, uint32_t dir, int id, uint32_t *to)
 {
     uint8_t d[16], e[8];
@@ -168,7 +92,6 @@ static bool resource_entry(Setup *s, uint32_t base, uint32_t dir, int id, uint32
     return false;
 }
 
-/* Resource 11111 (RT_RCDATA) of the loader says where the setup headers and the data start. */
 static bool find_offsets(Setup *s, uint32_t *headers, uint32_t *data)
 {
     uint8_t h[4096];
@@ -176,44 +99,30 @@ static bool find_offsets(Setup *s, uint32_t *headers, uint32_t *data)
         return false;
     uint32_t pe = le32(h + 0x3c);
     if (h[0] != 'M' || h[1] != 'Z' || pe > sizeof h - 24 || memcmp(h + pe, "PE\0\0", 4))
-        return fail(s, "the file is not a Windows program");
+        return fail(s, "file is not a Windows installer (.exe)");
     unsigned nsec = le16(h + pe + 6), optsz = le16(h + pe + 20);
     const uint8_t *opt = h + pe + 24, *sec = opt + optsz;
     if (optsz < 96 + 3 * 8 || le16(opt) != 0x10b || sec + 40 * nsec > h + sizeof h)
-        return fail(s, "the file is not a 32-bit Windows program");
+        return fail(s, "file is not a 32-bit Windows installer");
     uint32_t base, at, off;
     uint8_t e[16], t[44];
     if (!rva_offset(sec, nsec, le32(opt + 96 + 2 * 8), &base) || !resource_entry(s, base, 0, 10, &at) ||
         !(at >> 31) || !resource_entry(s, base, at & 0x7fffffff, 11111, &at) || !(at >> 31) ||
         !resource_entry(s, base, at & 0x7fffffff, -1, &at) || at >> 31 || !read_at(s, base + at, e, sizeof e) ||
         !rva_offset(sec, nsec, le32(e), &off) || le32(e + 4) < sizeof t || !read_at(s, off, t, sizeof t))
-        return fail(s, "the file is no Inno Setup installer: it has no offset table (resource 11111)");
+        return fail(s, "not a valid Inno Setup installer (missing resource 11111)");
     static const uint8_t magic[12] = {'r', 'D', 'l', 'P', 't', 'S', 0xcd, 0xe6, 0xd7, 0x7b, 0x0b, 0x2a};
     if (memcmp(t, magic, sizeof magic) || tinf_crc32(t, 40) != le32(t + 40))
-        return fail(s, "the installer's offset table is not that of Inno Setup 5.1.5 or later");
+        return fail(s, "installer offset table checksum failed");
     *headers = le32(t + 32);
     *data = le32(t + 36);
     return true;
 }
 
-/* ---- the setup headers ---- */
-
-static void *lzma_alloc(ISzAllocPtr p, size_t n)
-{
-    (void)p;
-    return malloc(n);
-}
-
-static void lzma_free(ISzAllocPtr p, void *a)
-{
-    (void)p;
-    free(a);
-}
-
+static void *lzma_alloc(ISzAllocPtr p, size_t n) { (void)p; return malloc(n); }
+static void lzma_free(ISzAllocPtr p, void *a) { (void)p; free(a); }
 static const ISzAlloc lzma_allocator = {lzma_alloc, lzma_free};
 
-/* One header block from *off on: pieces of up to 4096 bytes, each after its CRC-32,
- * together an LZMA stream with its 5 bytes of properties first. */
 static uint8_t *read_block(Setup *s, uint64_t *off, size_t *size)
 {
     uint8_t h[9];
@@ -221,35 +130,28 @@ static uint8_t *read_block(Setup *s, uint64_t *off, size_t *size)
         return NULL;
     uint32_t stored = le32(h + 4);
     if (tinf_crc32(h + 4, 5) != le32(h) || stored > 64u << 20) {
-        fail(s, "a header block of the installer is damaged");
+        fail(s, "header block is damaged");
         return NULL;
     }
     uint8_t *raw = malloc(stored + 1u), *out = NULL;
-    if (!raw) {
-        fail(s, "out of memory");
-        goto bad;
-    }
-    if (!read_at(s, *off + sizeof h, raw, stored))
-        goto bad;
+    if (!raw) { fail(s, "out of memory"); goto bad; }
+    if (!read_at(s, *off + sizeof h, raw, stored)) goto bad;
     *off += sizeof h + stored;
     size_t n = 0;
     for (size_t i = 0; i < stored;) {
         size_t piece = stored - i < 4 ? 0 : SDL_min((size_t)4096, stored - i - 4);
         if (!piece || tinf_crc32(raw + i + 4, (unsigned)piece) != le32(raw + i)) {
-            fail(s, "a header block of the installer fails its checksum");
+            fail(s, "header block checksum mismatch");
             goto bad;
         }
         memmove(raw + n, raw + i + 4, piece);
         n += piece, i += 4 + piece;
     }
-    if (!h[8]) {
-        *size = n;
-        return raw;
-    }
+    if (!h[8]) { *size = n; return raw; }
     CLzmaDec dec;
     LzmaDec_Construct(&dec);
     if (n < LZMA_PROPS_SIZE || LzmaDec_Allocate(&dec, raw, LZMA_PROPS_SIZE, &lzma_allocator) != SZ_OK) {
-        fail(s, "a header block of the installer has no valid LZMA properties");
+        fail(s, "invalid LZMA header properties");
         goto bad;
     }
     LzmaDec_Init(&dec);
@@ -258,11 +160,7 @@ static uint8_t *read_block(Setup *s, uint64_t *off, size_t *size)
         if (len == cap || !out) {
             cap = out ? cap * 2 : cap;
             uint8_t *more = cap <= 256u << 20 ? realloc(out, cap) : NULL;
-            if (!more) {
-                LzmaDec_Free(&dec, &lzma_allocator);
-                fail(s, "a header block of the installer does not fit into memory");
-                goto bad;
-            }
+            if (!more) { LzmaDec_Free(&dec, &lzma_allocator); fail(s, "out of memory"); goto bad; }
             out = more;
         }
         SizeT dl = cap - len, sl = n - in;
@@ -270,13 +168,8 @@ static uint8_t *read_block(Setup *s, uint64_t *off, size_t *size)
         SRes r = LzmaDec_DecodeToBuf(&dec, out + len, &dl, raw + in, &sl, LZMA_FINISH_ANY, &st);
         bool full = dl == cap - len;
         len += dl, in += sl;
-        if (r != SZ_OK) {
-            LzmaDec_Free(&dec, &lzma_allocator);
-            fail(s, "a header block of the installer does not unpack (LZMA error %d)", (int)r);
-            goto bad;
-        }
-        if (st == LZMA_STATUS_FINISHED_WITH_MARK || !full)
-            break;
+        if (r != SZ_OK) { LzmaDec_Free(&dec, &lzma_allocator); fail(s, "header LZMA error %d", (int)r); goto bad; }
+        if (st == LZMA_STATUS_FINISHED_WITH_MARK || !full) break;
     }
     LzmaDec_Free(&dec, &lzma_allocator);
     free(raw);
@@ -295,11 +188,7 @@ typedef struct {
 
 static const uint8_t *take(Reader *r, size_t n)
 {
-    if ((size_t)(r->end - r->p) < n) {
-        r->bad = true;
-        r->p = r->end;
-        return NULL;
-    }
+    if ((size_t)(r->end - r->p) < n) { r->bad = true; r->p = r->end; return NULL; }
     const uint8_t *q = r->p;
     r->p += n;
     return q;
@@ -311,8 +200,7 @@ static uint32_t u32(Reader *r)
     return q ? le32(q) : 0;
 }
 
-/* a length, then that many bytes */
-static const uint8_t *string(Reader *r, size_t *n)
+static const uint8_t *string_raw(Reader *r, size_t *n)
 {
     *n = u32(r);
     return take(r, *n);
@@ -321,384 +209,706 @@ static const uint8_t *string(Reader *r, size_t *n)
 static void skip_strings(Reader *r, int k)
 {
     size_t n;
-    while (k-- > 0)
-        string(r, &n);
+    while (k-- > 0) string_raw(r, &n);
 }
 
-/* the next string, UTF-16 as the Unicode installer writes it, in UTF-8 */
 static char *utf8_string(Reader *r)
 {
     size_t n;
-    const uint8_t *p = string(r, &n);
+    const uint8_t *p = string_raw(r, &n);
     char *s = malloc(n / 2 * 3 + 1), *o = s;
-    if (!s)
-        return NULL;
+    if (!s) return NULL;
     for (size_t i = 0; p && i + 1 < n; i += 2) {
         uint32_t c = le16(p + i);
         if (c >= 0xd800 && c < 0xdc00 && i + 3 < n && le16(p + i + 2) >= 0xdc00 && le16(p + i + 2) < 0xe000) {
             c = 0x10000 + ((c - 0xd800) << 10) + (le16(p + i + 2) - 0xdc00u);
             i += 2;
         }
-        if (c < 0x80) {
-            *o++ = (char)c;
-        } else if (c < 0x800) {
-            *o++ = (char)(0xc0 | c >> 6);
-            *o++ = (char)(0x80 | (c & 0x3f));
-        } else if (c < 0x10000) {
-            *o++ = (char)(0xe0 | c >> 12);
-            *o++ = (char)(0x80 | (c >> 6 & 0x3f));
-            *o++ = (char)(0x80 | (c & 0x3f));
-        } else {
-            *o++ = (char)(0xf0 | c >> 18);
-            *o++ = (char)(0x80 | (c >> 12 & 0x3f));
-            *o++ = (char)(0x80 | (c >> 6 & 0x3f));
-            *o++ = (char)(0x80 | (c & 0x3f));
-        }
+        if (c < 0x80) *o++ = (char)c;
+        else if (c < 0x800) { *o++ = (char)(0xc0 | c >> 6); *o++ = (char)(0x80 | (c & 0x3f)); }
+        else if (c < 0x10000) { *o++ = (char)(0xe0 | c >> 12); *o++ = (char)(0x80 | (c >> 6 & 0x3f)); *o++ = (char)(0x80 | (c & 0x3f)); }
+        else { *o++ = (char)(0xf0 | c >> 18); *o++ = (char)(0x80 | (c >> 12 & 0x3f)); *o++ = (char)(0x80 | (c >> 6 & 0x3f)); *o++ = (char)(0x80 | (c & 0x3f)); }
     }
     *o = 0;
     return s;
 }
 
-/* ---- GOG's script calls ---- */
-
-#define ARG_LEN 1024
-
-/* The arguments of the Pascal call name('text', 12, ...) in s: quoted ones
- * without the quotes and with '' as a quote. How many, 0 if s is no such call. */
-static int call_args(const char *s, const char *name, char args[][ARG_LEN], int max)
+static void unescape_inno_rel(const char *src, char *dst, size_t cap)
 {
-    size_t k = strlen(name);
-    while (*s == ' ')
-        s++;
-    if (strncmp(s, name, k) || s[k] != '(')
-        return 0;
-    s += k + 1;
-    for (int n = 0; n < max;) {
-        while (*s == ' ')
-            s++;
-        char *o = args[n], *end = o + ARG_LEN - 1;
-        if (*s == '\'') {
-            for (s++;; s++) {
-                if (!*s)
-                    return 0;
-                if (*s == '\'' && *++s != '\'')
-                    break;
-                if (o < end)
-                    *o++ = *s;
-            }
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 1 < cap; i++) {
+        if (src[i] == '{' && src[i + 1] == '{') {
+            dst[j++] = '{';
+            i++;
         } else {
-            for (; *s && *s != ',' && *s != ')' && *s != ' '; s++)
-                if (o < end)
-                    *o++ = *s;
+            dst[j++] = src[i];
         }
-        *o = 0;
-        n++;
-        while (*s == ' ')
-            s++;
-        if (*s == ')')
-            return n;
-        if (*s++ != ',')
-            return 0;
     }
-    return 0;
+    dst[j] = 0;
 }
 
-/* check_if_install('en-US#pl-PL#', ...) limits a file to languages. The GOG copy
- * installs English (docs/game-notes.md), so a file for other languages only is left out. */
-static bool for_english(const char *check)
-{
-    char a[3][ARG_LEN];
-    if (call_args(check, "check_if_install", a, 3) < 1 || !a[0][0])
-        return true;
-    for (const char *t = a[0]; *t;) {
-        size_t n = strcspn(t, "#");
-        if (n == 5 && !strncmp(t, "en-US", 5))
-            return true;
-        t += n + (t[n] == '#');
-    }
-    return false;
-}
-
-/* a relative path below the game folder, with / */
 static bool safe_path(char *p)
 {
-    for (char *c = p; *c; c++)
-        if (*c == '\\')
-            *c = '/';
-    if (!*p || *p == '/' || strchr(p, ':'))
-        return false;
+    for (char *c = p; *c; c++) if (*c == '\\') *c = '/';
+    if (!*p || *p == '/' || strchr(p, ':')) return false;
     for (const char *c = p; *c;) {
         size_t n = strcspn(c, "/");
-        if (n == 0 || (n == 1 && c[0] == '.') || (n == 2 && c[0] == '.' && c[1] == '.'))
-            return false;
+        if (n == 0 || (n == 1 && c[0] == '.') || (n == 2 && c[0] == '.' && c[1] == '.')) return false;
         c += n + (c[n] == '/');
     }
     return true;
 }
 
+static bool ensure_parent_dirs(const char *fullpath)
+{
+    char tmp[1280];
+    size_t len = strlen(fullpath);
+    if (len >= sizeof tmp) return false;
+    memcpy(tmp, fullpath, len + 1);
+    for (char *c = tmp + 1; *c; c++) {
+        if (*c == '/') {
+            *c = 0;
+            mkdir(tmp, 0755);
+            *c = '/';
+        }
+    }
+    return true;
+}
+
+static bool ends_with_ci(const char *s, const char *suf)
+{
+    size_t ls = strlen(s), lf = strlen(suf);
+    if (ls < lf) return false;
+    const char *p = s + ls - lf;
+    for (size_t i = 0; i < lf; i++)
+        if (tolower((unsigned char)p[i]) != tolower((unsigned char)suf[i]))
+            return false;
+    return true;
+}
+
+static bool starts_with_ci(const char *s, const char *pre)
+{
+    while (*pre) {
+        if (tolower((unsigned char)*s++) != tolower((unsigned char)*pre++))
+            return false;
+    }
+    return true;
+}
+
 typedef struct {
-    char *check, *after, *before;
+    char *dest;
     uint32_t location;
 } FileEntry;
 
 typedef struct {
     uint32_t slice0, slice1, flags;
-    uint64_t chunk, offset, size;   /* chunk: where in the installer */
+    uint64_t chunk, offset, size, chunk_size;
 } DataEntry;
 
 typedef struct {
-    uint32_t location;
-    uint64_t packed, size;
-    char md5[33];
-} Part;
+    char relpath[1024];
+    uint64_t chunk;
+    uint64_t offset;
+    uint64_t size;
+    uint32_t flags;
+} ExtractItem;
+
+static int cmp_extract_item(const void *a, const void *b)
+{
+    const ExtractItem *x = (const ExtractItem *)a;
+    const ExtractItem *y = (const ExtractItem *)b;
+    if (x->chunk != y->chunk) return x->chunk < y->chunk ? -1 : 1;
+    if (x->offset != y->offset) return x->offset < y->offset ? -1 : 1;
+    return 0;
+}
 
 typedef struct {
-    char path[ARG_LEN], md5[33];
-    int first, nparts, have;
-    bool english;
-} GameFile;
+    Setup *s;
+    const char *dest_root;
+    ExtractItem *items;
+    size_t count;
+    size_t idx;
+    uint64_t stream_pos;
+    SDL_IOStream *cur_out;
+    uint64_t cur_rem;
+    uint64_t *done_bytes;
+    uint64_t total_bytes;
+    InnoProgress progress;
+    uint64_t last_cb;
+    bool ok;
+} ChunkSink;
 
-typedef struct {
-    uint8_t *b1, *b2, *packed, *part;
-    FileEntry *files;
-    uint32_t nfiles;
-    DataEntry *data;
-    uint32_t ndata;
-    Part *parts;
-    int nparts;
-    GameFile *game;
-    int ngame;
-} Unpack;
-
-static bool read_headers(Setup *s, Unpack *u)
+static bool sink_open_next(ChunkSink *k)
 {
-    uint32_t headers, data_start;
-    char version[65] = {0};
-    if (!find_offsets(s, &headers, &data_start) || !read_at(s, headers, version, 64))
-        return false;
-    if (strcmp(version, SETUP_DATA_VERSION))
-        return fail(s, "the installer's setup data is \"%s\"; ReSettlered IV reads \"%s\", the one of GOG's "
-                       "installer for version 2.50.1516", version, SETUP_DATA_VERSION);
-    uint64_t off = headers + 64u;
-    size_t n1, n2;
-    if (!(u->b1 = read_block(s, &off, &n1)) || !(u->b2 = read_block(s, &off, &n2)))
-        return false;
-
-    /* The entry layouts of 5.6.2 (u), field by field in docs/game-notes.md. */
-    Reader r = {u->b1, u->b1 + n1, false};
-    skip_strings(&r, 30 + 4);
-    uint32_t count[16];
-    for (int i = 0; i < 16; i++)
-        count[i] = u32(&r);
-    take(&r, 87);
-    const uint8_t *flags = take(&r, 6);
-    if (r.bad || count[7] > 1000000 || count[8] > 1000000)
-        return fail(s, "the installer's setup header does not read as Inno Setup 5.6.2 (u)");
-    if (flags[4] & 0x10)
-        return fail(s, "the installer is encrypted");
-    for (uint32_t i = 0; i < count[0] && !r.bad; i++)
-        skip_strings(&r, 10), take(&r, 4 + 16 + 1);
-    for (uint32_t i = 0; i < count[1] && !r.bad; i++)
-        skip_strings(&r, 2), take(&r, 4);
-    for (uint32_t i = 0; i < count[2] && !r.bad; i++)
-        skip_strings(&r, 1);
-    for (uint32_t i = 0; i < count[3] && !r.bad; i++)
-        skip_strings(&r, 4), take(&r, 20 + 1 + 1 + 8);
-    for (uint32_t i = 0; i < count[4] && !r.bad; i++)
-        skip_strings(&r, 5), take(&r, 8 + 4 + 1 + 20 + 1 + 8);
-    for (uint32_t i = 0; i < count[5] && !r.bad; i++)
-        skip_strings(&r, 6), take(&r, 4 + 1 + 20 + 1);
-    for (uint32_t i = 0; i < count[6] && !r.bad; i++)
-        skip_strings(&r, 7), take(&r, 4 + 20 + 2 + 1);
-    u->nfiles = count[7];
-    if (!(u->files = calloc(u->nfiles + 1u, sizeof *u->files)))
-        return fail(s, "out of memory");
-    for (uint32_t i = 0; i < u->nfiles && !r.bad; i++) {
-        FileEntry *f = &u->files[i];
-        skip_strings(&r, 7);
-        f->check = utf8_string(&r);
-        f->after = utf8_string(&r);
-        f->before = utf8_string(&r);
-        take(&r, 20);
-        f->location = u32(&r);
-        take(&r, 4 + 8 + 2 + 4 + 1);
-        if (!f->check || !f->after || !f->before)
-            return fail(s, "out of memory");
+    while (k->idx < k->count && k->items[k->idx].offset == k->stream_pos && k->items[k->idx].size == 0) {
+        char full[1280];
+        snprintf(full, sizeof full, "%s/%s", k->dest_root, k->items[k->idx].relpath);
+        ensure_parent_dirs(full);
+        SDL_IOStream *o = SDL_IOFromFile(full, "wb");
+        if (o) SDL_CloseIO(o);
+        k->idx++;
     }
-    if (r.bad)
-        return fail(s, "the installer's file list does not read as Inno Setup 5.6.2 (u)");
-
-    u->ndata = count[8];
-    if (n2 != (size_t)u->ndata * DATA_ENTRY_SIZE)
-        return fail(s, "the installer's data list has %zu bytes for %u entries, not %d each", n2, u->ndata,
-                    DATA_ENTRY_SIZE);
-    if (!(u->data = calloc(u->ndata + 1u, sizeof *u->data)))
-        return fail(s, "out of memory");
-    for (uint32_t i = 0; i < u->ndata; i++) {
-        const uint8_t *p = u->b2 + (size_t)i * DATA_ENTRY_SIZE;
-        u->data[i] = (DataEntry){le32(p), le32(p + 4), le16(p + 72), (uint64_t)data_start + le32(p + 8),
-                                 le64(p + 12), le64(p + 20)};
-    }
-    return true;
-}
-
-/* GOG's game files and their parts from the script calls, in the file list's order */
-static bool find_game_files(Setup *s, Unpack *u)
-{
-    u->parts = calloc(u->nfiles + 1u, sizeof *u->parts);
-    u->game = calloc(u->nfiles + 1u, sizeof *u->game);
-    if (!u->parts || !u->game)
-        return fail(s, "out of memory");
-    char a[4][ARG_LEN];
-    GameFile *cur = NULL;
-    for (uint32_t i = 0; i < u->nfiles; i++) {
-        FileEntry *f = &u->files[i];
-        int n;
-        if ((n = call_args(f->before, "before_install", a, 4))) {
-            if (cur && cur->have != cur->nparts)
-                return fail(s, "%s has %d of its %d parts in the installer", cur->path, cur->have, cur->nparts);
-            cur = &u->game[u->ngame++];
-            snprintf(cur->path, sizeof cur->path, "%s", a[1]);
-            snprintf(cur->md5, sizeof cur->md5, "%s", a[0]);
-            cur->nparts = n >= 3 ? atoi(a[2]) : 0;
-            cur->first = u->nparts;
-            cur->english = for_english(f->check);
-            if (n < 3 || strlen(a[0]) != 32 || cur->nparts < 1 || !safe_path(cur->path))
-                return fail(s, "unexpected GOG file entry in the installer: %s", f->before);
-        } else if (call_args(f->before, "before_install_dependency", a, 4)) {
-            cur = NULL;         /* a redistributable (DirectX and the like), not the game */
-        }
-        if ((n = call_args(f->after, "after_install", a, 4))) {
-            if (!cur || cur->have == cur->nparts || n < 3 || strlen(a[0]) != 32 || f->location >= u->ndata)
-                return fail(s, "unexpected GOG file part in the installer: %s", f->after);
-            Part *p = &u->parts[u->nparts++];
-            p->location = f->location;
-            p->packed = strtoull(a[1], NULL, 10);
-            p->size = strtoull(a[2], NULL, 10);
-            snprintf(p->md5, sizeof p->md5, "%s", a[0]);
-            cur->have++;
-        }
-    }
-    if (cur && cur->have != cur->nparts)
-        return fail(s, "%s has %d of its %d parts in the installer", cur->path, cur->have, cur->nparts);
-    if (!u->ngame)
-        return fail(s, "the installer names no game files the way GOG's installers do");
-    for (int i = 0; i < u->ngame; i++)
-        for (int j = 0; j < i; j++)
-            if (u->game[i].english && u->game[j].english && !SDL_strcasecmp(u->game[i].path, u->game[j].path))
-                return fail(s, "the installer has %s twice", u->game[i].path);
-    return true;
-}
-
-/* one part into u->part, checked against its MD5 */
-static bool read_part(Setup *s, Unpack *u, const GameFile *g, const Part *p)
-{
-    const DataEntry *d = &u->data[p->location];
-    if (d->slice0 || d->slice1)
-        return fail(s, "%s lies in a second file of the installer (a .bin), which ReSettlered IV does not read yet",
-                    g->path);
-    if (d->flags & (CHUNK_ENCRYPTED | CHUNK_COMPRESSED | CALL_FILTER))
-        return fail(s, "%s is packed in the installer in a way ReSettlered IV does not read yet (flags %#x)",
-                    g->path, (unsigned)d->flags);
-    if (d->size != p->packed || p->packed > MAX_PART || p->size > MAX_PART)
-        return fail(s, "the installer's sizes of %s do not match", g->path);
-    uint8_t magic[4];
-    if (!read_at(s, d->chunk, magic, sizeof magic))
-        return false;
-    if (memcmp(magic, "zlb\x1a", 4))
-        return fail(s, "the installer's data for %s does not start where its list says", g->path);
-    if (!read_at(s, d->chunk + 4u + d->offset, u->packed, (size_t)p->packed))
-        return false;
-    unsigned int len = (unsigned int)p->size;
-    if (tinf_zlib_uncompress(u->part, &len, u->packed, (unsigned int)p->packed) != TINF_OK || len != p->size)
-        return fail(s, "a part of %s does not inflate", g->path);
-    Md5 m;
-    char md5[33];
-    md5_init(&m);
-    md5_update(&m, u->part, len);
-    md5_hex(&m, md5);
-    if (strcmp(md5, p->md5))
-        return fail(s, "a part of %s is damaged (MD5 %s, not %s)", g->path, md5, p->md5);
-    return true;
-}
-
-static bool write_file(Setup *s, Unpack *u, const GameFile *g, const char *dest, uint64_t *done, uint64_t total,
-                       InnoProgress progress)
-{
-    char out[3072], dir[3072];
-    snprintf(out, sizeof out, "%s/%s", dest, g->path);
-    snprintf(dir, sizeof dir, "%s", out);
-    *strrchr(dir, '/') = 0;
-    if (!SDL_CreateDirectory(dir))
-        return fail(s, "cannot create %s: %s", dir, SDL_GetError());
-    SDL_IOStream *o = SDL_IOFromFile(out, "wb");
-    if (!o)
-        return fail(s, "cannot write %s: %s", out, SDL_GetError());
-    Md5 whole;
-    md5_init(&whole);
-    for (int i = 0; i < g->nparts; i++) {
-        const Part *p = &u->parts[g->first + i];
-        bool ok = read_part(s, u, g, p);
-        if (ok && SDL_WriteIO(o, u->part, (size_t)p->size) != p->size)
-            ok = fail(s, "cannot write %s: %s", out, SDL_GetError());
-        if (!ok) {
-            SDL_CloseIO(o);
+    if (k->idx < k->count && k->items[k->idx].offset == k->stream_pos) {
+        char full[1280];
+        snprintf(full, sizeof full, "%s/%s", k->dest_root, k->items[k->idx].relpath);
+        ensure_parent_dirs(full);
+        k->cur_out = SDL_IOFromFile(full, "wb");
+        if (!k->cur_out) {
+            k->ok = fail(k->s, "cannot create %s", k->items[k->idx].relpath);
             return false;
         }
-        md5_update(&whole, u->part, (size_t)p->size);
-        *done += p->size;
-        if (progress)
-            progress(*done, total);
+        k->cur_rem = k->items[k->idx].size;
     }
-    if (!SDL_CloseIO(o))
-        return fail(s, "cannot write %s: %s", out, SDL_GetError());
-    char md5[33];
-    md5_hex(&whole, md5);
-    if (strcmp(md5, g->md5))
-        return fail(s, "%s is damaged (MD5 %s, not %s)", g->path, md5, g->md5);
     return true;
 }
 
-static bool unpack(Setup *s, Unpack *u, const char *dest, InnoProgress progress)
+
+static void untransform_call_block(uint8_t *buf, size_t len, uint32_t addr_offset)
 {
-    if (!read_headers(s, u) || !find_game_files(s, u))
-        return false;
-    uint64_t total = 0, done = 0, packed = 0, size = 0;
-    for (int i = 0; i < u->ngame; i++)
-        for (int k = 0; u->game[i].english && k < u->game[i].nparts; k++) {
-            const Part *p = &u->parts[u->game[i].first + k];
-            total += p->size;
-            packed = SDL_max(packed, p->packed);
-            size = SDL_max(size, p->size);
+    size_t i = 0;
+    while (i + 5 <= len) {
+        if (buf[i] == 0xE8 || buf[i] == 0xE9) {
+            uint8_t *p = buf + i + 1;
+            if (p[3] == 0x00 || p[3] == 0xFF) {
+                uint32_t addr = addr_offset + (uint32_t)i + 5u;
+                uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                             ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+                if (v & 0x00800000u) v ^= 0xFF000000u;
+                uint32_t rel = v - addr;
+                p[0] = (uint8_t)(rel & 0xFFu);
+                p[1] = (uint8_t)((rel >> 8) & 0xFFu);
+                p[2] = (uint8_t)((rel >> 16) & 0xFFu);
+                p[3] = (uint8_t)((rel >> 24) & 0xFFu);
+            }
+            i += 5;
+        } else {
+            i++;
         }
-    if (packed > MAX_PART || size > MAX_PART || !(u->packed = malloc(packed + 1)) || !(u->part = malloc(size + 1)))
-        return fail(s, "out of memory for parts of %llu bytes", (unsigned long long)size);
-    for (int i = 0; i < u->ngame; i++)
-        if (u->game[i].english && !write_file(s, u, &u->game[i], dest, &done, total, progress))
+    }
+}
+
+static bool untransform_call_file(const char *path)
+{
+    FILE *f = fopen(path, "r+b");
+    if (!f) return false;
+    uint8_t *buf = (uint8_t *)malloc(65536);
+    if (!buf) { fclose(f); return false; }
+    uint64_t pos = 0;
+    bool ok = true;
+    for (;;) {
+        size_t n = fread(buf, 1, 65536, f);
+        if (n == 0) break;
+        untransform_call_block(buf, n, (uint32_t)pos);
+        if (fseeko(f, (off_t)pos, SEEK_SET) != 0 || fwrite(buf, 1, n, f) != n) {
+            ok = false;
+            break;
+        }
+        pos += n;
+        if (fseeko(f, (off_t)pos, SEEK_SET) != 0) {
+            ok = false;
+            break;
+        }
+        if (n < 65536) break;
+    }
+    free(buf);
+    fclose(f);
+    return ok;
+}
+
+static bool sink_feed(ChunkSink *k, const uint8_t *buf, size_t len)
+{
+    size_t pos = 0;
+    while (pos < len && k->idx < k->count) {
+        if (!k->cur_out) {
+            if (k->stream_pos > k->items[k->idx].offset) {
+                k->ok = fail(k->s, "stream out of sync at %s", k->items[k->idx].relpath);
+                return false;
+            }
+            if (k->stream_pos < k->items[k->idx].offset) {
+                uint64_t skip = k->items[k->idx].offset - k->stream_pos;
+                size_t step = skip < (uint64_t)(len - pos) ? (size_t)skip : (len - pos);
+                pos += step;
+                k->stream_pos += step;
+                if (pos == len) break;
+            }
+            if (!sink_open_next(k)) return false;
+            if (!k->cur_out) continue;
+        }
+        size_t avail = len - pos;
+        size_t step = k->cur_rem < (uint64_t)avail ? (size_t)k->cur_rem : avail;
+        if (SDL_WriteIO(k->cur_out, buf + pos, step) != step) {
+            SDL_CloseIO(k->cur_out);
+            k->cur_out = NULL;
+            k->ok = fail(k->s, "write failed for %s", k->items[k->idx].relpath);
             return false;
+        }
+        pos += step;
+        k->stream_pos += step;
+        k->cur_rem -= step;
+        *k->done_bytes += step;
+        if (k->progress && (*k->done_bytes - k->last_cb >= (256u << 10) || *k->done_bytes == k->total_bytes)) {
+            k->last_cb = *k->done_bytes;
+            k->progress(*k->done_bytes, k->total_bytes);
+        }
+        if (k->cur_rem == 0) {
+            SDL_CloseIO(k->cur_out);
+            k->cur_out = NULL;
+            if (k->items[k->idx].flags & CHUNK_CALL_OPT) {
+                char full[1280];
+                snprintf(full, sizeof full, "%s/%s", k->dest_root, k->items[k->idx].relpath);
+                if (!untransform_call_file(full)) {
+                    k->ok = fail(k->s, "call-opt decode failed for %s", k->items[k->idx].relpath);
+                    return false;
+                }
+            }
+            k->idx++;
+            if (!sink_open_next(k)) return false;
+        }
+    }
     return true;
+}
+
+static bool read_stream_bytes(Setup *s, uint64_t *off, void *buf, size_t n)
+{
+    if (!read_at(s, *off, buf, n)) return false;
+    *off += n;
+    return true;
+}
+
+static void ez_lzma2_reset(CLzmaDec *p, bool init_dic, bool init_state)
+{
+    p->remainLen = 275;
+    p->tempBufSize = 0;
+    if (init_dic) {
+        p->dicPos = 0;
+        p->processedPos = 0;
+        p->checkDicSize = 0;
+        p->remainLen = 276;
+    }
+    if (init_state) {
+        p->remainLen = 276;
+    }
+}
+
+static bool decode_lzma2_chunk(Setup *s, uint64_t chunk_off, ChunkSink *sink)
+{
+    uint8_t sig[5];
+    uint64_t pos = chunk_off;
+    if (!read_stream_bytes(s, &pos, sig, 5)) return false;
+    if (memcmp(sig, "zlb\x1a", 4) != 0)
+        return fail(s, "unexpected chunk magic at %llu", (unsigned long long)chunk_off);
+    uint8_t dprop = sig[4];
+    if (dprop > 40) return fail(s, "invalid LZMA2 dictionary property %u", dprop);
+    uint32_t dict_size = (dprop == 40) ? 0xFFFFFFFFu : ((2u | (dprop & 1u)) << (dprop / 2u + 11u));
+    if (dict_size > (64u << 20)) return fail(s, "LZMA2 dictionary too large (%u)", dict_size);
+
+    CLzmaDec dec;
+    LzmaDec_Construct(&dec);
+    dec.dic = (Byte *)malloc(dict_size);
+    if (!dec.dic) return fail(s, "out of memory for %uB LZMA2 dictionary", dict_size);
+    dec.dicBufSize = dict_size;
+    dec.dicPos = 0;
+
+    uint8_t *in_buf = (uint8_t *)malloc(65536);
+    if (!in_buf) { free(dec.dic); return fail(s, "out of memory"); }
+
+    bool probs_ready = false;
+    uint8_t last_lprop = 0xFF;
+    bool ok = true;
+
+    while (ok && sink->idx < sink->count) {
+        uint8_t ctrl = 0;
+        if (!read_stream_bytes(s, &pos, &ctrl, 1)) { ok = false; break; }
+        if (ctrl == 0x00) break;
+
+        if (ctrl == 0x01 || ctrl == 0x02) {
+            uint8_t szb[2];
+            if (!read_stream_bytes(s, &pos, szb, 2)) { ok = false; break; }
+            uint32_t rem = ((uint32_t)szb[0] << 8 | szb[1]) + 1u;
+            if (ctrl == 0x01) {
+                dec.dicPos = 0;
+                dec.processedPos = 0;
+                dec.checkDicSize = 0;
+            }
+            while (rem > 0 && ok) {
+                SizeT space = dec.dicBufSize - dec.dicPos;
+                SizeT step = rem < space ? rem : space;
+                if (!read_stream_bytes(s, &pos, dec.dic + dec.dicPos, step)) { ok = false; break; }
+                if (!sink_feed(sink, dec.dic + dec.dicPos, step)) { ok = false; break; }
+                dec.dicPos += step;
+                dec.processedPos += (UInt32)step;
+                if (dec.checkDicSize == 0 && dec.processedPos >= dict_size)
+                    dec.checkDicSize = dict_size;
+                if (dec.dicPos == dec.dicBufSize) dec.dicPos = 0;
+                rem -= (uint32_t)step;
+            }
+        } else if (ctrl >= 0x80) {
+            uint8_t hdr[4];
+            if (!read_stream_bytes(s, &pos, hdr, 4)) { ok = false; break; }
+            uint32_t unpack_rem = (((uint32_t)(ctrl & 0x1Fu) << 16) | ((uint32_t)hdr[0] << 8) | hdr[1]) + 1u;
+            uint32_t pack_size = (((uint32_t)hdr[2] << 8) | hdr[3]) + 1u;
+            unsigned mode = (ctrl >> 5) & 3u;
+            if (mode >= 2) {
+                uint8_t lprop = 0;
+                if (!read_stream_bytes(s, &pos, &lprop, 1)) { ok = false; break; }
+                if (!probs_ready || lprop != last_lprop) {
+                    if (probs_ready) LzmaDec_FreeProbs(&dec, &lzma_allocator);
+                    uint8_t p5[5];
+                    p5[0] = lprop;
+                    p5[1] = (uint8_t)(dict_size & 0xFF);
+                    p5[2] = (uint8_t)((dict_size >> 8) & 0xFF);
+                    p5[3] = (uint8_t)((dict_size >> 16) & 0xFF);
+                    p5[4] = (uint8_t)((dict_size >> 24) & 0xFF);
+                    if (LzmaDec_AllocateProbs(&dec, p5, 5, &lzma_allocator) != SZ_OK) {
+                        ok = fail(s, "LZMA2 probs allocation failed");
+                        break;
+                    }
+                    probs_ready = true;
+                    last_lprop = lprop;
+                }
+            }
+            if (!probs_ready) { ok = fail(s, "LZMA2 stream missing properties"); break; }
+            ez_lzma2_reset(&dec, mode == 3, mode >= 1);
+
+            if (!read_stream_bytes(s, &pos, in_buf, pack_size)) { ok = false; break; }
+            const Byte *in_ptr = in_buf;
+            SizeT in_rem = pack_size;
+
+            while (unpack_rem > 0 && ok) {
+                SizeT old_pos = dec.dicPos;
+                SizeT space = dec.dicBufSize - old_pos;
+                SizeT step = unpack_rem < space ? unpack_rem : space;
+                SizeT src_len = in_rem;
+                ELzmaFinishMode fmode = (step == unpack_rem) ? LZMA_FINISH_END : LZMA_FINISH_ANY;
+                ELzmaStatus st;
+                SRes res = LzmaDec_DecodeToDic(&dec, old_pos + step, in_ptr, &src_len, fmode, &st);
+                SizeT produced = dec.dicPos - old_pos;
+                if (res != SZ_OK || (produced == 0 && src_len == 0)) {
+                    ok = fail(s, "LZMA2 decode error %d", (int)res);
+                    break;
+                }
+                if (produced > 0 && !sink_feed(sink, dec.dic + old_pos, produced)) {
+                    ok = false;
+                    break;
+                }
+                in_ptr += src_len;
+                in_rem -= src_len;
+                unpack_rem -= (uint32_t)produced;
+                if (dec.dicPos == dec.dicBufSize) dec.dicPos = 0;
+            }
+        } else {
+            ok = fail(s, "invalid LZMA2 control byte 0x%02x", ctrl);
+            break;
+        }
+    }
+
+    if (sink->cur_out) { SDL_CloseIO(sink->cur_out); sink->cur_out = NULL; }
+    if (probs_ready) LzmaDec_FreeProbs(&dec, &lzma_allocator);
+    free(dec.dic);
+    free(in_buf);
+    return ok && sink->ok;
+}
+
+static bool decode_stored_chunk(Setup *s, uint64_t chunk_off, ChunkSink *sink)
+{
+    uint8_t *buf = (uint8_t *)malloc(65536);
+    if (!buf) return fail(s, "out of memory");
+    bool ok = true;
+    for (size_t i = 0; i < sink->count && ok; i++) {
+        ExtractItem *it = &sink->items[i];
+        char full[1280];
+        snprintf(full, sizeof full, "%s/%s", sink->dest_root, it->relpath);
+        ensure_parent_dirs(full);
+        SDL_IOStream *o = SDL_IOFromFile(full, "wb");
+        if (!o) { ok = fail(s, "cannot create %s", it->relpath); break; }
+        uint64_t rem = it->size, off = chunk_off + it->offset;
+        while (rem > 0) {
+            size_t step = rem < 65536 ? (size_t)rem : 65536;
+            if (!read_at(s, off, buf, step) || SDL_WriteIO(o, buf, step) != step) {
+                ok = fail(s, "failed copying %s", it->relpath);
+                break;
+            }
+            off += step; rem -= step;
+            *sink->done_bytes += step;
+        }
+        SDL_CloseIO(o);
+        if (ok && (it->flags & CHUNK_CALL_OPT)) {
+            if (!untransform_call_file(full)) {
+                ok = fail(s, "call-opt decode failed for %s", it->relpath);
+                break;
+            }
+        }
+        if (sink->progress) sink->progress(*sink->done_bytes, sink->total_bytes);
+    }
+    free(buf);
+    return ok;
+}
+
+
+static void extract_d3dx9_29_from_redist(const char *dest)
+{
+    char redist_path[1280], cab_path[1280], dll_path[1280];
+    snprintf(redist_path, sizeof redist_path, "%s/_dx_redist.exe", dest);
+    snprintf(cab_path, sizeof cab_path, "%s/_dx_29.cab", dest);
+    snprintf(dll_path, sizeof dll_path, "%s/d3dx9_29.dll", dest);
+
+    FILE *check = fopen(redist_path, "rb");
+    if (!check) return;
+    fclose(check);
+
+    struct mscab_decompressor *cabd = mspack_create_cab_decompressor(NULL);
+    if (cabd) {
+        struct mscabd_cabinet *cab = cabd->search(cabd, redist_path);
+        if (cab) {
+            bool got_cab = false;
+            for (struct mscabd_cabinet *c = cab; c && !got_cab; c = c->next) {
+                for (struct mscabd_file *f = c->files; f; f = f->next) {
+                    if (f->filename &&
+                        strcasestr(f->filename, "d3dx9_29") &&
+                        strcasestr(f->filename, "x86") &&
+                        ends_with_ci(f->filename, ".cab")) {
+                        if (cabd->extract(cabd, f, cab_path) == MSPACK_ERR_OK) {
+                            got_cab = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            cabd->close(cabd, cab);
+
+            if (got_cab) {
+                struct mscabd_cabinet *inner = cabd->open(cabd, cab_path);
+                if (inner) {
+                    for (struct mscabd_file *f = inner->files; f; f = f->next) {
+                        if (f->filename && strcasecmp(f->filename, "d3dx9_29.dll") == 0) {
+                            cabd->extract(cabd, f, dll_path);
+                            break;
+                        }
+                    }
+                    cabd->close(cabd, inner);
+                }
+                remove(cab_path);
+            }
+        }
+        mspack_destroy_cab_decompressor(cabd);
+    }
+    remove(redist_path);
 }
 
 bool inno_unpack(const char *setup, const char *dest, InnoProgress progress, char *err, size_t errlen)
 {
     Setup s = {SDL_IOFromFile(setup, "rb"), err, errlen};
-    if (!s.f)
-        return fail(&s, "cannot open %s: %s", setup, SDL_GetError());
-    Unpack u = {0};
-    bool ok = unpack(&s, &u, dest, progress);
-    SDL_CloseIO(s.f);
-    for (uint32_t i = 0; u.files && i < u.nfiles; i++) {
-        free(u.files[i].check);
-        free(u.files[i].after);
-        free(u.files[i].before);
+    if (!s.f) return fail(&s, "cannot open %s", setup);
+
+    uint8_t *b1 = NULL, *b2 = NULL;
+    FileEntry *files = NULL;
+    DataEntry *data = NULL;
+    ExtractItem *items = NULL;
+    uint32_t nfiles = 0, ndata = 0;
+    size_t nitems = 0;
+    bool ok = false;
+
+    uint32_t headers = 0, data_start = 0;
+    char version[65] = {0};
+    if (!find_offsets(&s, &headers, &data_start) || !read_at(&s, headers, version, 64))
+        goto cleanup;
+
+    bool is550 = (strcmp(version, SETUP_DATA_VER_550) == 0);
+    bool is562 = (strcmp(version, SETUP_DATA_VER_562) == 0);
+    if (!is550 && !is562) {
+        fail(&s, "unsupported Inno Setup version: %s", version);
+        goto cleanup;
     }
-    free(u.files);
-    free(u.data);
-    free(u.parts);
-    free(u.game);
-    free(u.b1);
-    free(u.b2);
-    free(u.packed);
-    free(u.part);
+
+    uint64_t off = headers + 64u;
+    size_t n1 = 0, n2 = 0;
+    if (!(b1 = read_block(&s, &off, &n1)) || !(b2 = read_block(&s, &off, &n2)))
+        goto cleanup;
+
+    Reader r = {b1, b1 + n1, false};
+    skip_strings(&r, is550 ? SETUP_HDR_STRINGS_550 : 34);
+    uint32_t count[16];
+    for (int i = 0; i < 16; i++) count[i] = u32(&r);
+    take(&r, is550 ? SETUP_HDR_FIXED_550 : (87 + 6));
+    if (r.bad || count[7] > 1000000 || count[8] > 1000000) {
+        fail(&s, "failed parsing Inno Setup header");
+        goto cleanup;
+    }
+
+    for (uint32_t i = 0; i < count[0] && !r.bad; i++) skip_strings(&r, 10), take(&r, 21);
+    for (uint32_t i = 0; i < count[1] && !r.bad; i++) skip_strings(&r, 2), take(&r, 4);
+    for (uint32_t i = 0; i < count[2] && !r.bad; i++) skip_strings(&r, 1);
+    for (uint32_t i = 0; i < count[3] && !r.bad; i++) skip_strings(&r, 4), take(&r, 30);
+    for (uint32_t i = 0; i < count[4] && !r.bad; i++) skip_strings(&r, 5), take(&r, 42);
+    for (uint32_t i = 0; i < count[5] && !r.bad; i++) skip_strings(&r, 6), take(&r, 26);
+    for (uint32_t i = 0; i < count[6] && !r.bad; i++) skip_strings(&r, 7), take(&r, 27);
+
+    nfiles = count[7];
+    files = (FileEntry *)calloc(nfiles + 1u, sizeof *files);
+    if (!files) { fail(&s, "out of memory"); goto cleanup; }
+    for (uint32_t i = 0; i < nfiles && !r.bad; i++) {
+        skip_strings(&r, 1);
+        files[i].dest = utf8_string(&r);
+        skip_strings(&r, 8);
+        take(&r, 20);
+        files[i].location = u32(&r);
+        take(&r, 4 + 8 + 2 + 4 + 1);
+    }
+    if (r.bad) { fail(&s, "failed parsing Inno Setup file list"); goto cleanup; }
+
+    ndata = count[8];
+    if (n2 != (size_t)ndata * DATA_ENTRY_SIZE) {
+        fail(&s, "unexpected data entry size (%zu for %u entries)", n2, ndata);
+        goto cleanup;
+    }
+    data = (DataEntry *)calloc(ndata + 1u, sizeof *data);
+    if (!data) { fail(&s, "out of memory"); goto cleanup; }
+    for (uint32_t i = 0; i < ndata; i++) {
+        const uint8_t *p = b2 + (size_t)i * DATA_ENTRY_SIZE;
+        data[i].slice0 = le32(p);
+        data[i].slice1 = le32(p + 4);
+        data[i].chunk = (uint64_t)data_start + le32(p + 8);
+        data[i].offset = le64(p + 12);
+        data[i].size = le64(p + 20);
+        data[i].chunk_size = le64(p + 28);
+        data[i].flags = le16(p + 72);
+    }
+
+    items = (ExtractItem *)calloc(nfiles + 1u, sizeof *items);
+    if (!items) { fail(&s, "out of memory"); goto cleanup; }
+    uint64_t total_bytes = 0;
+    for (uint32_t i = 0; i < nfiles; i++) {
+        if (!files[i].dest || files[i].location >= ndata) continue;
+        bool is_dx_redist = false;
+        const char *rel = NULL;
+        if (starts_with_ci(files[i].dest, "{app}\\")) {
+            rel = files[i].dest + 6;
+        } else if (starts_with_ci(files[i].dest, "{tmp}\\") &&
+                   strcasestr(files[i].dest, "directx") &&
+                   ends_with_ci(files[i].dest, ".exe")) {
+            is_dx_redist = true;
+            rel = "_dx_redist.exe";
+        } else {
+            continue;
+        }
+        if (ends_with_ci(rel, ".pdf") || ends_with_ci(rel, ".ico") ||
+            ends_with_ci(rel, ".hashdb") || ends_with_ci(rel, ".info") ||
+            ends_with_ci(rel, "webcache.zip"))
+            continue;
+        DataEntry *de = &data[files[i].location];
+        if (de->flags & CHUNK_ENCRYPTED) {
+            fail(&s, "encrypted GOG installers are not supported");
+            goto cleanup;
+        }
+        ExtractItem *it = &items[nitems];
+        if (is_dx_redist) {
+            snprintf(it->relpath, sizeof it->relpath, "_dx_redist.exe");
+        } else {
+            unescape_inno_rel(rel, it->relpath, sizeof it->relpath);
+        }
+        if (!safe_path(it->relpath)) continue;
+        it->chunk = de->chunk;
+        it->offset = de->offset;
+        it->size = de->size;
+        it->flags = de->flags;
+        total_bytes += it->size;
+        nitems++;
+    }
+
+    if (nitems == 0) {
+        fail(&s, "no Caesar IV game files found inside this installer");
+        goto cleanup;
+    }
+
+    qsort(items, nitems, sizeof *items, cmp_extract_item);
+
+    typedef struct { char src[1024]; char dst[1024]; } DupCopy;
+    DupCopy *dups = (DupCopy *)calloc(nitems + 1u, sizeof *dups);
+    size_t ndups = 0;
+    if (!dups) { fail(&s, "out of memory"); goto cleanup; }
+    size_t uniq = 0;
+    for (size_t k = 0; k < nitems; k++) {
+        if (uniq > 0 &&
+            items[k].chunk == items[uniq - 1].chunk &&
+            items[k].offset == items[uniq - 1].offset &&
+            items[k].size == items[uniq - 1].size) {
+            if (strcmp(items[k].relpath, items[uniq - 1].relpath) != 0) {
+                snprintf(dups[ndups].src, sizeof dups[ndups].src, "%s", items[uniq - 1].relpath);
+                snprintf(dups[ndups].dst, sizeof dups[ndups].dst, "%s", items[k].relpath);
+                ndups++;
+            }
+            total_bytes -= items[k].size;
+        } else {
+            if (uniq != k) items[uniq] = items[k];
+            uniq++;
+        }
+    }
+    nitems = uniq;
+
+    uint64_t done_bytes = 0;
+    size_t i = 0;
+    ok = true;
+    while (i < nitems && ok) {
+        size_t j = i + 1;
+        while (j < nitems && items[j].chunk == items[i].chunk) j++;
+        ChunkSink sink = {0};
+        sink.s = &s;
+        sink.dest_root = dest;
+        sink.items = &items[i];
+        sink.count = j - i;
+        sink.done_bytes = &done_bytes;
+        sink.total_bytes = total_bytes;
+        sink.progress = progress;
+        sink.ok = true;
+
+        if (items[i].flags & CHUNK_COMPRESSED) {
+            ok = decode_lzma2_chunk(&s, items[i].chunk, &sink);
+        } else {
+            ok = decode_stored_chunk(&s, items[i].chunk, &sink);
+        }
+        i = j;
+    }
+    if (ok && ndups > 0) {
+        uint8_t *cbuf = (uint8_t *)malloc(65536);
+        if (!cbuf) { ok = fail(&s, "out of memory"); }
+        for (size_t k = 0; k < ndups && ok; k++) {
+            char spath[1280], dpath[1280];
+            snprintf(spath, sizeof spath, "%s/%s", dest, dups[k].src);
+            snprintf(dpath, sizeof dpath, "%s/%s", dest, dups[k].dst);
+            ensure_parent_dirs(dpath);
+            SDL_IOStream *in_f = SDL_IOFromFile(spath, "rb");
+            SDL_IOStream *out_f = in_f ? SDL_IOFromFile(dpath, "wb") : NULL;
+            if (!in_f || !out_f) {
+                if (in_f) SDL_CloseIO(in_f);
+                if (out_f) SDL_CloseIO(out_f);
+                ok = fail(&s, "failed copying duplicate %s", dups[k].dst);
+                break;
+            }
+            size_t nread;
+            while ((nread = SDL_ReadIO(in_f, cbuf, 65536)) > 0) {
+                if (SDL_WriteIO(out_f, cbuf, nread) != nread) {
+                    ok = fail(&s, "failed writing duplicate %s", dups[k].dst);
+                    break;
+                }
+            }
+            SDL_CloseIO(in_f);
+            SDL_CloseIO(out_f);
+        }
+        free(cbuf);
+    }
+    free(dups);
+    if (ok) extract_d3dx9_29_from_redist(dest);
+    if (ok && progress) progress(total_bytes, total_bytes);
+
+cleanup:
+    SDL_CloseIO(s.f);
+    if (files) {
+        for (uint32_t k = 0; k < nfiles; k++) free(files[k].dest);
+        free(files);
+    }
+    free(data);
+    free(items);
+    free(b1);
+    free(b2);
     return ok;
 }

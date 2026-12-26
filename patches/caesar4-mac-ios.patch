@@ -1,5 +1,5 @@
 diff --git a/port/d3d9.c b/port/d3d9.c
-index 6a9f3b6..4bffe40 100644
+index 6a9f3b6..dcc08c6 100644
 --- a/port/d3d9.c
 +++ b/port/d3d9.c
 @@ -7,6 +7,8 @@
@@ -11,7 +11,20 @@ index 6a9f3b6..4bffe40 100644
  void *Direct3DCreate9(uint32_t sdk);
  int32_t mtld3d_set_lock_memory_source(void *(*reserve)(void *, size_t, size_t), void *user);
  void *port_view(uint32_t hwnd);
-@@ -301,7 +303,7 @@ static void m_surf_GetContainer(void) { container(S_surf_GetContainer); }
+@@ -22,7 +24,11 @@ static void failed(const char *what, uint32_t r) { static int n; if (port_trace(
+ static int tex_kind(void *o);
+ static void m_QueryInterface(void); static void m_AddRef(void); static void m_Release(void);
+ static int counting, tracking; static void count_call(int kind, int slot); static void track(int kind, int slot, int after);      // TRACE=d3dcount, d3dstate
+-#define COUNTED(k, s) do { if (counting) count_call(k, s); if (tracking) track(k, s, 0); } while (0)
++static void c4_prof_call(int kind, int slot);
++static int c4_d3d_filter(int kind, int slot);
++static void c4_d3d_forget(void);
++static void c4_d3d_reset(void);
++#define COUNTED(k, s) do { c4_prof_call(k, s); if (counting) count_call(k, s); if (tracking) track(k, s, 0); int _c4_sn = c4_d3d_filter(k, s); if (_c4_sn) { RET(0, _c4_sn); } } while (0)
+ #define AFTER(k, s) do { if (tracking) track(k, s, 1); } while (0)
+ #include "gen/d3d9_gen.inc"
+ 
+@@ -301,7 +307,7 @@ static void m_surf_GetContainer(void) { container(S_surf_GetContainer); }
  static void m_vol_GetContainer(void) { container(S_vol_GetContainer); }
  
  // ---- Lock: the pointers come from guest memory (reserve below), so they only lose their upper half
@@ -20,10 +33,269 @@ index 6a9f3b6..4bffe40 100644
  typedef struct { int32_t pitch; void *bits; } hrect; typedef struct { int32_t row, slice; void *bits; } hbox;
  static void put_rect(uint32_t g, uint32_t r, hrect *l) { if (g && (int32_t)r >= 0) MEM32(g) = (uint32_t)l->pitch, MEM32(g + 4) = guest_ptr(l->bits); else if (g) MEM32(g) = MEM32(g + 4) = 0; }
  static void put_box(uint32_t g, uint32_t r, hbox *l) { if (g && (int32_t)r >= 0) MEM32(g) = (uint32_t)l->row, MEM32(g + 4) = (uint32_t)l->slice, MEM32(g + 8) = guest_ptr(l->bits); }
-@@ -319,6 +321,21 @@ static void m_surf_ReleaseDC(void) { RET(0x8876086Cu, 2); }
+@@ -310,7 +316,255 @@ static void m_cube_LockRect(void) { void *h = this_host(); hrect l = { 0 }; uint
+ static void m_surf_LockRect(void) { void *h = this_host(); hrect l = { 0 }; uint32_t r = ((uint32_t (*)(void *, hrect *, void *, uint32_t))VT(h, S_surf_LockRect))(h, &l, APTR(2), A32(3)); put_rect(A32(1), r, &l); CHECK("surf.LockRect", r); RET(r, 4); }
+ static void m_voltex_LockBox(void) { void *h = this_host(); hbox l = { 0 }; uint32_t r = ((uint32_t (*)(void *, uint32_t, hbox *, void *, uint32_t))VT(h, S_voltex_LockBox))(h, A32(1), &l, APTR(3), A32(4)); put_box(A32(2), r, &l); CHECK("voltex.LockBox", r); RET(r, 5); }
+ static void m_vol_LockBox(void) { void *h = this_host(); hbox l = { 0 }; uint32_t r = ((uint32_t (*)(void *, hbox *, void *, uint32_t))VT(h, S_vol_LockBox))(h, &l, APTR(2), A32(3)); put_box(A32(1), r, &l); CHECK("vol.LockBox", r); RET(r, 4); }
+-static void buffer_lock(int slot, const char *what) { void *h = this_host(), *p = NULL; uint32_t r = ((uint32_t (*)(void *, uint32_t, uint32_t, void **, uint32_t))VT(h, slot))(h, A32(1), A32(2), &p, A32(4)); if (A32(3)) MEM32(A32(3)) = (int32_t)r < 0 ? 0 : guest_ptr(p); CHECK(what, r); RET(r, 5); }
++static uint64_t c4_prof_frames, c4_prof_game_ns, c4_prof_cpu_ns, c4_prof_pres_ns, c4_prof_lock_ns, c4_prof_locks;
++static uint64_t c4_prof_draws, c4_prof_rts, c4_prof_clrs, c4_prof_copies, c4_prof_d3d;
++static uint64_t c4_prof_last_post, c4_prof_last_cpu;
++static int c4_rt_dump_state = 3;
++static uint32_t c4_rt_dump_draws, c4_rt_dump_frame_draws;
++static void c4_prof_call(int k, int s) {
++    static int init, p_dp, p_dip, p_dpup, p_dipup, p_rt, p_clr, p_sr, p_ut, p_us, p_grtd;
++    if (!init) {
++        init = 1;
++        p_dp = slot_named(K_dev, "DrawPrimitive");
++        p_dip = slot_named(K_dev, "DrawIndexedPrimitive");
++        p_dpup = slot_named(K_dev, "DrawPrimitiveUP");
++        p_dipup = slot_named(K_dev, "DrawIndexedPrimitiveUP");
++        p_rt = slot_named(K_dev, "SetRenderTarget");
++        p_clr = slot_named(K_dev, "Clear");
++        p_sr = slot_named(K_dev, "StretchRect");
++        p_ut = slot_named(K_dev, "UpdateTexture");
++        p_us = slot_named(K_dev, "UpdateSurface");
++        p_grtd = slot_named(K_dev, "GetRenderTargetData");
++    }
++    c4_prof_d3d++;
++    if (k != K_dev) return;
++    if (s == p_dip || s == p_dp || s == p_dpup || s == p_dipup) {
++        c4_prof_draws++;
++        c4_rt_dump_frame_draws++;
++        if (c4_rt_dump_state == 2) c4_rt_dump_draws++;
++    } else if (s == p_rt) {
++        c4_prof_rts++;
++        if (c4_rt_dump_state == 2) {
++            port_log("[RT_DUMP] draws=%u | SetRT(idx=%u, surf=%08X)", c4_rt_dump_draws, A32(1), A32(2));
++            c4_rt_dump_draws = 0;
++        }
++    } else if (s == p_clr) {
++        c4_prof_clrs++;
++        if (c4_rt_dump_state == 2) {
++            port_log("[RT_DUMP] draws=%u | Clear(cnt=%u, flags=%X)", c4_rt_dump_draws, A32(1), A32(3));
++            c4_rt_dump_draws = 0;
++        }
++    } else if (s == p_sr || s == p_ut || s == p_us || s == p_grtd) {
++        c4_prof_copies++;
++        if (c4_rt_dump_state == 2) {
++            port_log("[RT_DUMP] draws=%u | Copy(slot=%d, a1=%08X, a3=%08X)", c4_rt_dump_draws, s, A32(1), A32(3));
++            c4_rt_dump_draws = 0;
++        }
++    }
++}
++static uint64_t c4_prof_pre(void) {
++    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    uint64_t cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
++    if (c4_prof_last_post && now > c4_prof_last_post) c4_prof_game_ns += now - c4_prof_last_post;
++    if (c4_prof_last_cpu && cpu > c4_prof_last_cpu) c4_prof_cpu_ns += cpu - c4_prof_last_cpu;
++    c4_prof_last_cpu = cpu;
++    return now;
++}
++static void c4_prof_post(uint64_t t_pre) {
++    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    c4_prof_pres_ns += now - t_pre;
++    c4_prof_frames++;
++    c4_prof_last_post = now;
++    if (c4_rt_dump_state == 0 && c4_rt_dump_frame_draws > 400) {
++        c4_rt_dump_state = 1;
++    } else if (c4_rt_dump_state == 1) {
++        c4_rt_dump_state = 2;
++        c4_rt_dump_draws = 0;
++        port_log("[RT_DUMP] === BEGIN FRAME %u ===", port_frames);
++    } else if (c4_rt_dump_state == 2) {
++        port_log("[RT_DUMP] === END FRAME %u (tail draws=%u) ===", port_frames, c4_rt_dump_draws);
++        c4_rt_dump_state = 3;
++    }
++    c4_rt_dump_frame_draws = 0;
++}
++
++static uint64_t c4_prof_skips;
++static int c4_f_init, c4_f_sb_rec;
++static int c4_f_rs, c4_f_ss, c4_f_tss, c4_f_tx, c4_f_rt, c4_f_ds;
++static int c4_f_decl, c4_f_fvf, c4_f_vs, c4_f_ps, c4_f_ib, c4_f_strm, c4_f_freq, c4_f_vsc, c4_f_psc;
++static int c4_f_bsb, c4_f_esb, c4_f_sba;
++static int c4_f_ctex, c4_f_ccube, c4_f_cvol, c4_f_cvs, c4_f_cps, c4_f_cdecl, c4_f_cvb, c4_f_cib;
++static uint32_t c4_c_rs[256], c4_c_ss[16][16], c4_c_tss[8][33], c4_c_tx[16];
++static uint32_t c4_c_decl, c4_c_fvf, c4_c_vs, c4_c_ps, c4_c_ib, c4_c_strm[4][3], c4_c_freq[4];
++static float c4_c_vsc[256 * 4], c4_c_psc[224 * 4];
++static uint8_t c4_v_rs[256], c4_v_ss[16][16], c4_v_tss[8][33], c4_v_tx[16], c4_v_rtnull[4];
++static uint8_t c4_v_decl, c4_v_fvf, c4_v_vs, c4_v_ps, c4_v_ib, c4_v_strm[4], c4_v_freq[4];
++static uint8_t c4_v_vsc[256], c4_v_psc[224];
++
++static void c4_d3d_forget(void) {
++    memset(c4_v_rs, 0, sizeof c4_v_rs);
++    memset(c4_v_ss, 0, sizeof c4_v_ss);
++    memset(c4_v_tss, 0, sizeof c4_v_tss);
++    memset(c4_v_tx, 0, sizeof c4_v_tx);
++    memset(c4_v_rtnull, 0, sizeof c4_v_rtnull);
++    c4_v_decl = c4_v_fvf = c4_v_vs = c4_v_ps = c4_v_ib = 0;
++    memset(c4_v_strm, 0, sizeof c4_v_strm);
++    memset(c4_v_freq, 0, sizeof c4_v_freq);
++    memset(c4_v_vsc, 0, sizeof c4_v_vsc);
++    memset(c4_v_psc, 0, sizeof c4_v_psc);
++}
++static void c4_d3d_reset(void) {
++    c4_f_sb_rec = 0;
++    c4_d3d_forget();
++}
++static int c4_d3d_filter(int k, int s) {
++    if (!c4_f_init) {
++        c4_f_init = 1;
++        c4_f_rs = slot_named(K_dev, "SetRenderState");
++        c4_f_ss = slot_named(K_dev, "SetSamplerState");
++        c4_f_tss = slot_named(K_dev, "SetTextureStageState");
++        c4_f_tx = slot_named(K_dev, "SetTexture");
++        c4_f_rt = slot_named(K_dev, "SetRenderTarget");
++        c4_f_ds = slot_named(K_dev, "SetDepthStencilSurface");
++        c4_f_decl = slot_named(K_dev, "SetVertexDeclaration");
++        c4_f_fvf = slot_named(K_dev, "SetFVF");
++        c4_f_vs = slot_named(K_dev, "SetVertexShader");
++        c4_f_ps = slot_named(K_dev, "SetPixelShader");
++        c4_f_ib = slot_named(K_dev, "SetIndices");
++        c4_f_strm = slot_named(K_dev, "SetStreamSource");
++        c4_f_freq = slot_named(K_dev, "SetStreamSourceFreq");
++        c4_f_vsc = slot_named(K_dev, "SetVertexShaderConstantF");
++        c4_f_psc = slot_named(K_dev, "SetPixelShaderConstantF");
++        c4_f_bsb = slot_named(K_dev, "BeginStateBlock");
++        c4_f_esb = slot_named(K_dev, "EndStateBlock");
++        c4_f_sba = slot_named(K_sb, "Apply");
++        c4_f_ctex = slot_named(K_dev, "CreateTexture");
++        c4_f_ccube = slot_named(K_dev, "CreateCubeTexture");
++        c4_f_cvol = slot_named(K_dev, "CreateVolumeTexture");
++        c4_f_cvs = slot_named(K_dev, "CreateVertexShader");
++        c4_f_cps = slot_named(K_dev, "CreatePixelShader");
++        c4_f_cdecl = slot_named(K_dev, "CreateVertexDeclaration");
++        c4_f_cvb = slot_named(K_dev, "CreateVertexBuffer");
++        c4_f_cib = slot_named(K_dev, "CreateIndexBuffer");
++    }
++    if (k == K_sb) {
++        if (s == c4_f_sba) c4_d3d_forget();
++        return 0;
++    }
++    if (k != K_dev) return 0;
++    if (s == c4_f_bsb) { c4_f_sb_rec = 1; return 0; }
++    if (s == c4_f_esb) { c4_f_sb_rec = 0; return 0; }
++    if (s == c4_f_ctex || s == c4_f_ccube || s == c4_f_cvol) { memset(c4_v_tx, 0, sizeof c4_v_tx); return 0; }
++    if (s == c4_f_cvs) { c4_v_vs = 0; return 0; }
++    if (s == c4_f_cps) { c4_v_ps = 0; return 0; }
++    if (s == c4_f_cdecl) { c4_v_decl = 0; return 0; }
++    if (s == c4_f_cvb) { memset(c4_v_strm, 0, sizeof c4_v_strm); return 0; }
++    if (s == c4_f_cib) { c4_v_ib = 0; return 0; }
++    if (c4_f_sb_rec) return 0;
++
++    if (s == c4_f_rs) {
++        uint32_t a = A32(1), b = A32(2);
++        if (a < 256) {
++            if (c4_v_rs[a] && c4_c_rs[a] == b) { c4_prof_skips++; return 3; }
++            c4_c_rs[a] = b; c4_v_rs[a] = 1;
++        }
++    } else if (s == c4_f_ss) {
++        uint32_t a = A32(1), b = A32(2), c = A32(3);
++        if (a < 16 && b < 16) {
++            if (c4_v_ss[a][b] && c4_c_ss[a][b] == c) { c4_prof_skips++; return 4; }
++            c4_c_ss[a][b] = c; c4_v_ss[a][b] = 1;
++        }
++    } else if (s == c4_f_tss) {
++        uint32_t a = A32(1), b = A32(2), c = A32(3);
++        if (a < 8 && b < 33) {
++            if (c4_v_tss[a][b] && c4_c_tss[a][b] == c) { c4_prof_skips++; return 4; }
++            c4_c_tss[a][b] = c; c4_v_tss[a][b] = 1;
++        }
++    } else if (s == c4_f_tx) {
++        uint32_t a = A32(1), b = A32(2);
++        if (a < 16) {
++            if (c4_v_tx[a] && c4_c_tx[a] == b) { c4_prof_skips++; return 3; }
++            c4_c_tx[a] = b; c4_v_tx[a] = 1;
++        }
++    } else if (s == c4_f_rt) {
++        uint32_t idx = A32(1), surf = A32(2);
++        if (idx == 0) { memset(c4_v_tx, 0, sizeof c4_v_tx); }
++        else if (idx < 4) {
++            if (surf == 0 && c4_v_rtnull[idx]) { c4_prof_skips++; return 3; }
++            c4_v_rtnull[idx] = (surf == 0) ? 1 : 0;
++        }
++    } else if (s == c4_f_ds) {
++        memset(c4_v_tx, 0, sizeof c4_v_tx);
++    } else if (s == c4_f_vsc) {
++        uint32_t st = A32(1), cnt = A32(3);
++        if (st < 256 && cnt > 0 && cnt <= 256 - st) {
++            float *p = (float *)APTR(2);
++            if (p) {
++                int ok = 1;
++                for (uint32_t i = 0; i < cnt; i++) if (!c4_v_vsc[st + i]) { ok = 0; break; }
++                if (ok && !memcmp(&c4_c_vsc[st * 4], p, cnt * 16)) { c4_prof_skips++; return 4; }
++                memcpy(&c4_c_vsc[st * 4], p, cnt * 16);
++                memset(&c4_v_vsc[st], 1, cnt);
++            }
++        }
++    } else if (s == c4_f_psc) {
++        uint32_t st = A32(1), cnt = A32(3);
++        if (st < 224 && cnt > 0 && cnt <= 224 - st) {
++            float *p = (float *)APTR(2);
++            if (p) {
++                int ok = 1;
++                for (uint32_t i = 0; i < cnt; i++) if (!c4_v_psc[st + i]) { ok = 0; break; }
++                if (ok && !memcmp(&c4_c_psc[st * 4], p, cnt * 16)) { c4_prof_skips++; return 4; }
++                memcpy(&c4_c_psc[st * 4], p, cnt * 16);
++                memset(&c4_v_psc[st], 1, cnt);
++            }
++        }
++    } else if (s == c4_f_vs) {
++        uint32_t a = A32(1);
++        if (c4_v_vs && c4_c_vs == a) { c4_prof_skips++; return 2; }
++        c4_c_vs = a; c4_v_vs = 1;
++    } else if (s == c4_f_ps) {
++        uint32_t a = A32(1);
++        if (c4_v_ps && c4_c_ps == a) { c4_prof_skips++; return 2; }
++        c4_c_ps = a; c4_v_ps = 1;
++    } else if (s == c4_f_decl) {
++        uint32_t a = A32(1);
++        c4_v_fvf = 0;
++        if (c4_v_decl && c4_c_decl == a) { c4_prof_skips++; return 2; }
++        c4_c_decl = a; c4_v_decl = 1;
++    } else if (s == c4_f_fvf) {
++        uint32_t a = A32(1);
++        c4_v_decl = 0;
++        if (c4_v_fvf && c4_c_fvf == a) { c4_prof_skips++; return 2; }
++        c4_c_fvf = a; c4_v_fvf = 1;
++    } else if (s == c4_f_ib) {
++        uint32_t a = A32(1);
++        if (c4_v_ib && c4_c_ib == a) { c4_prof_skips++; return 2; }
++        c4_c_ib = a; c4_v_ib = 1;
++    } else if (s == c4_f_strm) {
++        uint32_t st = A32(1), vb = A32(2), off = A32(3), str = A32(4);
++        if (st < 4) {
++            if (c4_v_strm[st] && c4_c_strm[st][0] == vb && c4_c_strm[st][1] == off && c4_c_strm[st][2] == str) { c4_prof_skips++; return 5; }
++            c4_c_strm[st][0] = vb; c4_c_strm[st][1] = off; c4_c_strm[st][2] = str; c4_v_strm[st] = 1;
++        }
++    } else if (s == c4_f_freq) {
++        uint32_t st = A32(1), fr = A32(2);
++        if (st < 4) {
++            if (c4_v_freq[st] && c4_c_freq[st] == fr) { c4_prof_skips++; return 3; }
++            c4_c_freq[st] = fr; c4_v_freq[st] = 1;
++        }
++    }
++    return 0;
++}
++
++void c4_prof_take(uint64_t out[11]) {
++    out[0] = c4_prof_frames; out[1] = c4_prof_game_ns; out[2] = c4_prof_cpu_ns; out[3] = c4_prof_pres_ns;
++    out[4] = c4_prof_lock_ns; out[5] = c4_prof_draws; out[6] = c4_prof_rts; out[7] = c4_prof_clrs;
++    out[8] = c4_prof_copies; out[9] = c4_prof_d3d; out[10] = c4_prof_skips;
++    c4_prof_frames = c4_prof_game_ns = c4_prof_cpu_ns = c4_prof_pres_ns = c4_prof_lock_ns = c4_prof_locks = 0;
++    c4_prof_draws = c4_prof_rts = c4_prof_clrs = c4_prof_copies = c4_prof_d3d = c4_prof_skips = 0;
++}
++static void buffer_lock(int slot, const char *what) { void *h = this_host(), *p = NULL; uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); uint32_t r = ((uint32_t (*)(void *, uint32_t, uint32_t, void **, uint32_t))VT(h, slot))(h, A32(1), A32(2), &p, A32(4)); c4_prof_lock_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; c4_prof_locks++; if (A32(3)) MEM32(A32(3)) = (int32_t)r < 0 ? 0 : guest_ptr(p); CHECK(what, r); RET(r, 5); }
+ static void m_vb_Lock(void) { buffer_lock(S_vb_Lock, "vb.Lock"); }
+ static void m_ib_Lock(void) { buffer_lock(S_ib_Lock, "ib.Lock"); }
+ static void m_surf_GetDC(void) { if (A32(1)) MEM32(A32(1)) = 0; failed("surf.GetDC is not supported", 0x8876086C); RET(0x8876086Cu, 2); }
+@@ -318,7 +572,22 @@ static void m_surf_ReleaseDC(void) { RET(0x8876086Cu, 2); }
+ 
  // ---- devices: the window handle is an NSView on the other side, and the picture is always in a window
  typedef struct { uint32_t w, h, fmt, count, ms, msq, swap, pad; void *wnd; uint32_t windowed, autods, dsfmt, flags, hz, interval; } hpp;
- static uint32_t last_hwnd, asked_windowed = 1, asked_hz;
+-static uint32_t last_hwnd, asked_windowed = 1, asked_hz;
++static uint32_t last_hwnd, asked_windowed = 1, asked_hz, asked_interval;
 +
 +static void apply_launcher_msaa(hpp *p, const char *where) {
 +    uint32_t requested = p->ms;
@@ -31,7 +303,7 @@ index 6a9f3b6..4bffe40 100644
 +    int selected = c4_msaa_setting();
 +
 +    if (selected != 0 && selected != 2 &&
-+        selected != 4 && selected != 8) selected = 2;
++        selected != 4 && selected != 8) selected = 0;
 +
 +    p->ms = (uint32_t)selected;
 +    p->msq = 0;
@@ -42,16 +314,23 @@ index 6a9f3b6..4bffe40 100644
  void port_fullscreen(int on);
  static void pp_in(uint32_t g, hpp *p, uint32_t hwnd) {
      memset(p, 0, sizeof *p); for (int i = 0; i < 7; i++) (&p->w)[i] = MEM32(g + 4 * i);
-@@ -332,7 +349,7 @@ static void pp_in(uint32_t g, hpp *p, uint32_t hwnd) {
+@@ -327,12 +596,12 @@ static void pp_in(uint32_t g, hpp *p, uint32_t hwnd) {
+         int l, t, r, b; if (hle_window_screen_rect(last_hwnd, &l, &t, &r, &b) && (l || t || r - l != (int)p->w || b - t != (int)p->h)) { uint32_t x[6] = { last_hwnd, 0, 0, p->w, p->h, 0 }; hle_call_guest(hle_resolve("MoveWindow"), 6, x); }
+     }
+     p->wnd = port_view(last_hwnd); static int first = 1; if (first) port_fullscreen(!asked_windowed), first = 0;     // the game's setting at start; later the player's switch decides
+-    p->windowed = 1; p->autods = MEM32(g + 36); p->dsfmt = MEM32(g + 40); p->flags = MEM32(g + 44); p->interval = MEM32(g + 52);
++    p->windowed = 1; p->autods = MEM32(g + 36); p->dsfmt = MEM32(g + 40); p->flags = MEM32(g + 44); asked_interval = MEM32(g + 52); p->interval = 0x80000000u;
+     port_log("present parameters: %ux%u format %u, %u back buffers, multisample %u, swap %u, %s, depth %u/%u, interval %X", p->w, p->h, p->fmt, p->count, p->ms, p->swap, asked_windowed ? "windowed" : "full screen", p->autods, p->dsfmt, p->interval);
  }
- static void pp_out(uint32_t g, hpp *p) { for (int i = 0; i < 7; i++) MEM32(g + 4 * i) = (&p->w)[i]; MEM32(g + 28) = last_hwnd; MEM32(g + 32) = asked_windowed; MEM32(g + 36) = p->autods; MEM32(g + 40) = p->dsfmt; MEM32(g + 44) = p->flags; MEM32(g + 48) = asked_hz; MEM32(g + 52) = p->interval; }
+-static void pp_out(uint32_t g, hpp *p) { for (int i = 0; i < 7; i++) MEM32(g + 4 * i) = (&p->w)[i]; MEM32(g + 28) = last_hwnd; MEM32(g + 32) = asked_windowed; MEM32(g + 36) = p->autods; MEM32(g + 40) = p->dsfmt; MEM32(g + 44) = p->flags; MEM32(g + 48) = asked_hz; MEM32(g + 52) = p->interval; }
++static void pp_out(uint32_t g, hpp *p) { for (int i = 0; i < 7; i++) MEM32(g + 4 * i) = (&p->w)[i]; MEM32(g + 28) = last_hwnd; MEM32(g + 32) = asked_windowed; MEM32(g + 36) = p->autods; MEM32(g + 40) = p->dsfmt; MEM32(g + 44) = p->flags; MEM32(g + 48) = asked_hz; MEM32(g + 52) = asked_interval; }
  static void m_d3d_CreateDevice(void) {                   // (adapter, type, focus window, flags, &pp, &out)
 -    void *h = this_host(), *o = NULL; hpp p; pp_in(A32(5), &p, A32(3));
 +    void *h = this_host(), *o = NULL; hpp p; pp_in(A32(5), &p, A32(3)); apply_launcher_msaa(&p, "CreateDevice");
      uint32_t r = ((uint32_t (*)(void *, uint32_t, uint32_t, void *, uint32_t, hpp *, void **))VT(h, S_d3d_CreateDevice))(h, A32(1), A32(2), p.wnd, A32(4), &p, &o);
      port_log("CreateDevice(flags %X) -> %08X", A32(4), r); pp_out(A32(5), &p); if (A32(6)) MEM32(A32(6)) = (int32_t)r < 0 ? 0 : wrap(o, K_dev); RET(r, 7);
  }
-@@ -346,13 +363,13 @@ static void m_d3d_GetAdapterModeCount(void) { int s[96][2]; RET(!A32(1) && liste
+@@ -346,13 +615,13 @@ static void m_d3d_GetAdapterModeCount(void) { int s[96][2]; RET(!A32(1) && liste
  static void m_d3d_EnumAdapterModes(void) {               // (adapter, format, mode, &D3DDISPLAYMODE)
      int s[96][2], n = port_screen_sizes(s, 96); uint32_t i = A32(3), p = A32(4);
      if (A32(1) || !listed_format(A32(2)) || i >= (uint32_t)n || !p) RET(0x8876086Cu, 5);
@@ -63,10 +342,31 @@ index 6a9f3b6..4bffe40 100644
      port_screen_panel(&w, &h); MEM32(p) = (uint32_t)w, MEM32(p + 4) = (uint32_t)h, MEM32(p + 8) = (uint32_t)port_screen_hz(), MEM32(p + 12) = 22; RET(0, 3);
  }
 -static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
-+static void m_dev_Reset(void) { void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); apply_launcher_msaa(&p, "Reset"); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
++static void m_dev_Reset(void) { c4_d3d_reset(); void *h = this_host(); hpp p; pp_in(A32(1), &p, 0); apply_launcher_msaa(&p, "Reset"); uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_dev_Reset))(h, &p); port_log("Reset -> %08X", r); pp_out(A32(1), &p); RET(r, 2); }
  // The game draws as fast as it can, so we hold it to 60 frames a second, or to 30 on battery when the player's setting asks for it and the camera stands still.
  // A slower display sets its own pace; we also hold to it when the window is covered and presenting doesn't wait. FPS=n sets another limit, FPS=0 none
  // Rest: in a city, with the game paused, the camera still and no input for a second, the picture doesn't change (Roma et Nero
+@@ -371,17 +640,17 @@ static void pace(int moved) {
+     int resting = fixed < 0 && rest > 0 && now - last > 1000000000u;
+     double rate = fixed >= 0 ? fixed : resting ? fmin(rest, limit) : fmin(now - moved_at < 300000000u ? fmax(limit, 60) : limit, top);
+     static double was; if (rate != was && port_trace("pace")) port_log("frame limit %.1f from frame %u", rate, port_frames); was = rate;
+-    port_pace_period = rate > 0 ? 1e9 / rate : 0; if (rate <= 0) { back = now; return; }
++    port_pace_period = rate > 0 ? 1e9 / rate : 0; if (rate <= 0 || (fixed < 0 && !resting && rate >= port_refresh() - 1.0)) { next = 0; back = now; return; }
+     uint64_t per = (uint64_t)(1e9 / rate);
+     if (now >= next) next = now + per;
+     else if (resting && port_wait_event((next - now) / 1e9)) next = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);      // input: on at once, at the full rate
+     else { if (!resting) { struct timespec t = { 0, (long)(next - now) }; nanosleep(&t, NULL); } next += per; }
+     back = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+ }
+-static void m_dev_Present(void) { void *h = this_host(); count_frame(); track_frame(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
++static void m_dev_Present(void) { void *h = this_host(); count_frame(); track_frame(); port_frames++; port_frame(h); void *a = APTR(1), *b = APTR(2); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint64_t t_pre = c4_prof_pre(); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *))VT(h, S_dev_Present))(h, a, b, NULL, NULL); c4_prof_post(t_pre); hle_block_end(); CHECK("dev.Present", r); RET(r, 5); }
+ static void m_dev_GetCreationParameters(void) { uint32_t p = A32(1); struct { uint32_t a, t; void *w; uint32_t f; } c = { 0 }; void *h = this_host(); uint32_t r = ((uint32_t (*)(void *, void *))VT(h, S_dev_GetCreationParameters))(h, &c); MEM32(p) = c.a, MEM32(p + 4) = c.t, MEM32(p + 8) = last_hwnd, MEM32(p + 12) = c.f; RET(r, 2); }
+ static void m_dev_CreateAdditionalSwapChain(void) { void *h = this_host(), *o = NULL; hpp p; uint32_t w = last_hwnd; pp_in(A32(1), &p, 0); last_hwnd = w; uint32_t r = ((uint32_t (*)(void *, hpp *, void **))VT(h, S_dev_CreateAdditionalSwapChain))(h, &p, &o); if (A32(2)) MEM32(A32(2)) = (int32_t)r < 0 ? 0 : wrap(o, K_swap); CHECK("dev.CreateAdditionalSwapChain", r); RET(r, 3); }
+-static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); count_frame(); track_frame(); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
++static void m_swap_Present(void) { void *h = this_host(), *dev = NULL; ((uint32_t (*)(void *, void **))VT(h, 8))(h, &dev); count_frame(); track_frame(); port_frames++; if (dev) port_frame(dev), ((uint32_t (*)(void *))VT(dev, 2))(dev); void *a = APTR(1), *b = APTR(2); uint32_t f = A32(5); int moved = port_camera_moved(); if (moved) port_moved_at = port_frames; hle_block_begin(); pace(moved); uint64_t t_pre = c4_prof_pre(); uint32_t r = ((uint32_t (*)(void *, void *, void *, void *, void *, uint32_t))VT(h, S_swap_Present))(h, a, b, NULL, NULL, f); c4_prof_post(t_pre); hle_block_end(); CHECK("swap.Present", r); RET(r, 6); }
+ static void m_swap_GetPresentParameters(void) { void *h = this_host(); hpp p = { 0 }; uint32_t r = ((uint32_t (*)(void *, hpp *))VT(h, S_swap_GetPresentParameters))(h, &p); if ((int32_t)r >= 0) pp_out(A32(1), &p); RET(r, 2); }
+ 
+ // ---- screenshots, through the game's own device: SHOT=frame[,frame...] writes work/port/shot-<frame>.bmp; an entry ending in
 diff --git a/port/hotkeys.c b/port/hotkeys.c
 index c50fa19..fc9d361 100644
 --- a/port/hotkeys.c
@@ -142,15 +442,3 @@ index 522a5d4..ab245d3 100644
  int port_hotkeys_bind(const char *action, const char *keys);      // "PauseGame", "K, Pause": into CaesarIV.ini and the game's table
  int port_hotkeys_key(int down, unsigned vk, int repeat);            // main.m's pump, before the game sees a key: 1 if it is bound to the port's own handling (routes P and C)
  int port_hotkeys_do(const char *action, int down);                  // INPUT's "do": an action as its key would run it
-diff --git a/third_party/mtld3d b/third_party/mtld3d
---- a/third_party/mtld3d
-+++ b/third_party/mtld3d
-@@ -1 +1 @@
--Subproject commit e5d512469e9a4f261772954fd28070150b80d6d9
-+Subproject commit e5d512469e9a4f261772954fd28070150b80d6d9-dirty
-diff --git a/third_party/pcrecomp b/third_party/pcrecomp
---- a/third_party/pcrecomp
-+++ b/third_party/pcrecomp
-@@ -1 +1 @@
--Subproject commit a23ba8b9f765946714590b475222050608df9bfa
-+Subproject commit a23ba8b9f765946714590b475222050608df9bfa-dirty

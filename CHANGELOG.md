@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.0.2 (2026-12-26) — 1-Pass CAS Upscaler, GOG Installer Fix & Launcher Overhaul
+
+### Installer & Setup
+- Replaced standalone Inno extraction path with full `libinnoextract` (`inno_wrapper.cpp` + `scripts/build_innoextract_ios.sh`) so GOG `setup_caesar4_*.exe` unpacks reliably on-device inside the iPadOS launcher.
+
+### Rendering & Performance
+- Added **1-pass AMD CAS (`CAS 2x`)** directly inside `mtld3d`'s SDR present shader (`present.msl` + `command.rs`, gated by `C4_PRESENT_CAS=1`), dropping GPU frametime to ~4 ms and holding locked **60 FPS** with shadows and 2× MSAA on iPad (A16) without thermal throttling.
+- Matched `GameMetalView` `contentScaleFactor` to render resolution and upscaler mode, eliminating unnecessary 2× Retina overdraw when upscaling is `Off` (default) and adding a lighter `MFX 1.5x` (`1770×1230`) preset alongside `MFX 2x`.
+- Added D3D9 redundant state filtering in `port/d3d9.c` (render states, sampler/TSS states, textures, shader constants, stream bindings, null secondary RTs) with full invalidation on `StateBlock::Apply` and `Reset`.
+- Enabled `idleTimerDisabled` during gameplay so iPadOS does not dim or lock the screen while playing.
+
+### Launcher UI & Settings
+- Moved graphics and debug settings into a slide-out right-edge drawer triggered by a 90° rotated `SETTINGS` tab.
+- Turned `TOUCH CONTROLS` into a collapsible rollout banner and vertically centered the main launcher column.
+- Added **Upscaler** (`Off` default / `CAS 2x` / `MFX 1.5x` / `MFX 2x`) and **Shadow Map** (`512px` / `1024px` written to `NewConstants.txt`) controls.
+
+### Build & Packaging
+- Added `scripts/build_mtld3d_ios.sh` for reproducible iOS `arm64` native `libd3d9.dylib` builds.
+
 ## v1.0.0 (2026-12-22) — Initial iPadOS Lite Release
 
 ### Engine & Graphics

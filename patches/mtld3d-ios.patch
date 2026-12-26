@@ -202,9 +202,18 @@ index 8dac2e92..18a0c11f 100644
  mod transient;
  mod upload_quad;
 diff --git a/unix/unix/src/metal/command.rs b/unix/unix/src/metal/command.rs
-index 367f2a27..7e0b1064 100644
+index 367f2a27..dae5b255 100644
 --- a/unix/unix/src/metal/command.rs
 +++ b/unix/unix/src/metal/command.rs
+@@ -951,7 +951,7 @@ pub fn encode_present_into(
+     let route = match present_route(
+         geometry.src,
+         geometry.dst,
+-        super::upscale::is_available(&device),
++        !c4_present_cas_enabled() && super::upscale::is_available(&device),
+     ) {
+         PresentRoute::Upscale if !settled => PresentRoute::Shader,
+         route => route,
 @@ -2216,6 +2216,10 @@ impl core::fmt::Display for CopyRegion {
  /// is unreachable; it sizes a copy as one byte per pixel, which keeps the
  /// bounds check permissive rather than refusing a copy it cannot measure.
@@ -297,6 +306,21 @@ index 367f2a27..7e0b1064 100644
                          MTLSize {
                              width: cmd.region_w as usize,
                              height: cmd.region_h as usize,
+@@ -4261,3 +4314,14 @@ fn readback_completed(
+ 
+ #[cfg(test)]
+ mod tests;
++
++fn c4_present_cas_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        let on = std::env::var_os("C4_PRESENT_CAS").is_some();
++        if on {
++            log::info!(target: LOG_TARGET, "present: C4_PRESENT_CAS=1 (1-pass CAS shader active, MetalFX bypassed)");
++        }
++        on
++    })
++}
 diff --git a/unix/unix/src/metal/macdrv/attachment.rs b/unix/unix/src/metal/macdrv/attachment.rs
 index 0834e278..d1049d1c 100644
 --- a/unix/unix/src/metal/macdrv/attachment.rs
@@ -320,6 +344,34 @@ index 0834e278..d1049d1c 100644
      unsafe { Retained::retain(att.view as *mut objc2_app_kit::NSView) }
  }
  
+diff --git a/unix/unix/src/metal/present.msl b/unix/unix/src/metal/present.msl
+index a4be6d31..5e2be381 100644
+--- a/unix/unix/src/metal/present.msl
++++ b/unix/unix/src/metal/present.msl
+@@ -31,7 +31,22 @@ fragment float4 mtld3d_present_ps_copy(
+ ) {
+     constexpr sampler s(coord::normalized, filter::linear,
+                         address::clamp_to_edge);
+-    return src.sample(s, in.uv);
++    float4 c = src.sample(s, in.uv);
++    float2 texSize = float2(src.get_width(), src.get_height());
++    if (abs(dfdx(in.uv.x)) * texSize.x < 0.95f) {
++        float2 inv = 1.0f / texSize;
++        float3 n = src.sample(s, in.uv + float2(0.0f, -inv.y)).rgb;
++        float3 st = src.sample(s, in.uv + float2(0.0f,  inv.y)).rgb;
++        float3 w = src.sample(s, in.uv + float2(-inv.x, 0.0f)).rgb;
++        float3 e = src.sample(s, in.uv + float2( inv.x, 0.0f)).rgb;
++        float3 mn = min(c.rgb, min(min(n, st), min(w, e)));
++        float3 mx = max(c.rgb, max(max(n, st), max(w, e)));
++        float3 amp = clamp(min(mn, 1.0f - mx) / max(mx, float3(1e-5f)), 0.0f, 1.0f);
++        float3 wt = sqrt(amp) * -0.175f;
++        float3 sharp = (c.rgb + (n + st + w + e) * wt) / (1.0f + 4.0f * wt);
++        return float4(clamp(sharp, 0.0f, 1.0f), c.a);
++    }
++    return c;
+ }
+ 
+ // ── Gamma ramp ──
 diff --git a/unix/unix/src/metal/texture.rs b/unix/unix/src/metal/texture.rs
 index 7677f204..5fad90de 100644
 --- a/unix/unix/src/metal/texture.rs

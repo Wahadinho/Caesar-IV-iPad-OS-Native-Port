@@ -13,6 +13,10 @@ extern int c4_fps_cap_setting(void);
 extern void c4_save_fps_cap_setting(int value);
 extern int c4_debug_log_setting(void);
 extern void c4_save_debug_log_setting(int on);
+extern int c4_upscaler_setting(void);
+extern void c4_save_upscaler_setting(int value);
+extern int c4_shadow_map_setting(void);
+extern void c4_save_shadow_map_setting(int value);
 
 
 
@@ -39,6 +43,15 @@ extern void c4_save_debug_log_setting(int on);
 @property (nonatomic, strong) UISegmentedControl *fpsControl;
 @property (nonatomic, strong) UILabel *fpsDetailLabel;
 @property (nonatomic, strong) UISegmentedControl *debugLogControl;
+@property (nonatomic, strong) UISegmentedControl *upscalerControl;
+@property (nonatomic, strong) UILabel *upscalerDetailLabel;
+@property (nonatomic, strong) UISegmentedControl *shadowMapControl;
+@property (nonatomic, strong) UIView *settingsDrawer;
+@property (nonatomic, strong) NSLayoutConstraint *settingsDrawerTrailing;
+@property (nonatomic, assign) BOOL settingsOpen;
+@property (nonatomic, strong) UIButton *controlsToggleBtn;
+@property (nonatomic, strong) UIStackView *controlsListStack;
+@property (nonatomic, assign) BOOL controlsOpen;
 
 
 @property (nonatomic, strong) NSArray<NSValue *> *resolutionModes;
@@ -215,6 +228,43 @@ static void normalize_game_folder(NSString *gameDir) {
 
 - (void)onDebugLogChanged:(UISegmentedControl *)control {
     c4_save_debug_log_setting(control.selectedSegmentIndex == 1 ? 1 : 0);
+}
+
+- (void)onUpscalerChanged:(UISegmentedControl *)control {
+    int v = (int)control.selectedSegmentIndex;
+    if (v < 0 || v > 3) return;
+    c4_save_upscaler_setting(v);
+    static NSString *const desc[] = {
+        @"1:1 hardware scale (0 ms GPU)",
+        @"1-pass CAS sharpening to 2x",
+        @"MetalFX spatial to 1.5x (60 FPS)",
+        @"MetalFX spatial to 2x Retina"
+    };
+    self.upscalerDetailLabel.text = desc[v];
+}
+
+- (void)onShadowMapChanged:(UISegmentedControl *)control {
+    c4_save_shadow_map_setting(control.selectedSegmentIndex == 1 ? 1024 : 512);
+}
+
+- (void)onToggleSettingsDrawer {
+    self.settingsOpen = !self.settingsOpen;
+    CGFloat w = round(340.0 * self.uiScale);
+    self.settingsDrawerTrailing.constant = self.settingsOpen ? round(-14.0 * self.uiScale) : w;
+    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        [self.view layoutIfNeeded];
+    } completion:nil];
+}
+
+- (void)onToggleControlsRollout {
+    self.controlsOpen = !self.controlsOpen;
+    [self.controlsToggleBtn setTitle:(self.controlsOpen ? @"TOUCH CONTROLS  ▴" : @"TOUCH CONTROLS  ▾")
+                            forState:UIControlStateNormal];
+    [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        self.controlsListStack.hidden = !self.controlsOpen;
+        self.controlsListStack.alpha = self.controlsOpen ? 1.0 : 0.0;
+        [self.view layoutIfNeeded];
+    } completion:nil];
 }
 
 - (UIView *)makeGraphicsPanel {
@@ -410,6 +460,58 @@ static void normalize_game_folder(NSString *gameDir) {
     [stack addArrangedSubview:self.fpsDetailLabel];
 
     [stack addArrangedSubview:
+        makeLabel(@"UPSCALER", 10.0, gold, UIFontWeightBold)];
+
+    self.upscalerControl =
+        [[UISegmentedControl alloc] initWithItems:@[@"Off", @"CAS 2x", @"MFX 1.5x", @"MFX 2x"]];
+    self.upscalerControl.selectedSegmentTintColor =
+        [UIColor colorWithRed:0.43 green:0.29 blue:0.12 alpha:1.0];
+    [self.upscalerControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: pale,
+        NSFontAttributeName: [UIFont systemFontOfSize:round(9.0 * s) weight:UIFontWeightSemibold]
+    } forState:UIControlStateNormal];
+    [self.upscalerControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+        NSFontAttributeName: [UIFont systemFontOfSize:round(9.0 * s) weight:UIFontWeightBold]
+    } forState:UIControlStateSelected];
+
+    int upVal = c4_upscaler_setting();
+    self.upscalerControl.selectedSegmentIndex = upVal;
+    [self.upscalerControl addTarget:self action:@selector(onUpscalerChanged:)
+                   forControlEvents:UIControlEventValueChanged];
+    [stack addArrangedSubview:self.upscalerControl];
+
+    static NSString *const upDesc[] = {
+        @"1:1 hardware scale (0 ms GPU)",
+        @"1-pass CAS sharpening to 2x",
+        @"MetalFX spatial to 1.5x (60 FPS)",
+        @"MetalFX spatial to 2x Retina"
+    };
+    self.upscalerDetailLabel = makeLabel(upDesc[upVal], 9.0, pale, UIFontWeightRegular);
+    self.upscalerDetailLabel.textAlignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:self.upscalerDetailLabel];
+
+    [stack addArrangedSubview:
+        makeLabel(@"SHADOW MAP", 10.0, gold, UIFontWeightBold)];
+
+    self.shadowMapControl =
+        [[UISegmentedControl alloc] initWithItems:@[@"512px", @"1024px"]];
+    self.shadowMapControl.selectedSegmentTintColor =
+        [UIColor colorWithRed:0.43 green:0.29 blue:0.12 alpha:1.0];
+    [self.shadowMapControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: pale,
+        NSFontAttributeName: [UIFont systemFontOfSize:round(9.5 * s) weight:UIFontWeightSemibold]
+    } forState:UIControlStateNormal];
+    [self.shadowMapControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+        NSFontAttributeName: [UIFont systemFontOfSize:round(9.5 * s) weight:UIFontWeightBold]
+    } forState:UIControlStateSelected];
+    self.shadowMapControl.selectedSegmentIndex = (c4_shadow_map_setting() == 1024) ? 1 : 0;
+    [self.shadowMapControl addTarget:self action:@selector(onShadowMapChanged:)
+                    forControlEvents:UIControlEventValueChanged];
+    [stack addArrangedSubview:self.shadowMapControl];
+
+    [stack addArrangedSubview:
         makeLabel(@"DEBUG LOG", 10.0, gold, UIFontWeightBold)];
 
     self.debugLogControl =
@@ -585,11 +687,24 @@ static void normalize_game_folder(NSString *gameDir) {
     [sep.heightAnchor constraintEqualToConstant:1.0].active = YES;
     [bottomStack addArrangedSubview:sep];
 
-    UILabel *ctrlHeader = [[UILabel alloc] init];
-    ctrlHeader.text = @"TOUCH CONTROLS";
-    ctrlHeader.font = [self romanFontOfSize:round(12.0 * s) bold:YES];
-    ctrlHeader.textColor = [UIColor colorWithRed:0.90 green:0.74 blue:0.35 alpha:1.0];
-    [bottomStack addArrangedSubview:ctrlHeader];
+    self.controlsToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.controlsToggleBtn setTitle:@"TOUCH CONTROLS  ▾" forState:UIControlStateNormal];
+    [self.controlsToggleBtn setTitleColor:[UIColor colorWithRed:0.96 green:0.80 blue:0.38 alpha:1.0] forState:UIControlStateNormal];
+    self.controlsToggleBtn.titleLabel.font = [self romanFontOfSize:round(12.0 * s) bold:YES];
+    self.controlsToggleBtn.backgroundColor = [UIColor colorWithRed:0.24 green:0.16 blue:0.08 alpha:0.92];
+    self.controlsToggleBtn.layer.cornerRadius = 7.0 * s;
+    self.controlsToggleBtn.layer.borderWidth = 1.2;
+    self.controlsToggleBtn.layer.borderColor = [UIColor colorWithRed:0.84 green:0.66 blue:0.28 alpha:0.85].CGColor;
+    [self.controlsToggleBtn.heightAnchor constraintEqualToConstant:round(28.0 * s)].active = YES;
+    [self.controlsToggleBtn addTarget:self action:@selector(onToggleControlsRollout) forControlEvents:UIControlEventTouchUpInside];
+    [bottomStack addArrangedSubview:self.controlsToggleBtn];
+
+    self.controlsListStack = [[UIStackView alloc] init];
+    self.controlsListStack.axis = UILayoutConstraintAxisVertical;
+    self.controlsListStack.spacing = round(5.5 * s);
+    self.controlsListStack.hidden = YES;
+    self.controlsListStack.alpha = 0.0;
+    [bottomStack addArrangedSubview:self.controlsListStack];
 
     NSArray *controls = @[
         @{@"key": @"1 FINGER TAP",           @"desc": @"Select / Interact"},
@@ -621,14 +736,33 @@ static void normalize_game_folder(NSString *gameDir) {
 
         [row addArrangedSubview:k];
         [row addArrangedSubview:d];
-        [bottomStack addArrangedSubview:row];
+        [self.controlsListStack addArrangedSubview:row];
     }
 
     [leftColumn addArrangedSubview:topBox];
     [leftColumn addArrangedSubview:bottomBox];
 
     UIView *graphicsPanel = [self makeGraphicsPanel];
+    self.settingsDrawer = graphicsPanel;
     [self.view addSubview:graphicsPanel];
+
+    CGFloat drawerW = round(340.0 * s);
+    self.settingsDrawerTrailing =
+        [graphicsPanel.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor
+                                                     constant:drawerW];
+
+    UIButton *settingsTab = [UIButton buttonWithType:UIButtonTypeSystem];
+    settingsTab.translatesAutoresizingMaskIntoConstraints = NO;
+    [settingsTab setTitle:@"SETTINGS" forState:UIControlStateNormal];
+    [settingsTab setTitleColor:[UIColor colorWithRed:0.96 green:0.80 blue:0.38 alpha:1.0] forState:UIControlStateNormal];
+    settingsTab.titleLabel.font = [self romanFontOfSize:round(12.0 * s) bold:YES];
+    settingsTab.backgroundColor = [UIColor colorWithRed:0.14 green:0.09 blue:0.05 alpha:0.92];
+    settingsTab.layer.cornerRadius = 9.0 * s;
+    settingsTab.layer.borderWidth = 1.6;
+    settingsTab.layer.borderColor = [UIColor colorWithRed:0.84 green:0.66 blue:0.28 alpha:0.92].CGColor;
+    settingsTab.transform = CGAffineTransformMakeRotation(-M_PI_2);
+    [settingsTab addTarget:self action:@selector(onToggleSettingsDrawer) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:settingsTab];
 
     [NSLayoutConstraint activateConstraints:@[
         [titleLbl.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:round(12.0 * s)],
@@ -636,14 +770,15 @@ static void normalize_game_folder(NSString *gameDir) {
         [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:round(3.0 * s)],
         [subLbl.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [leftColumn.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:round(20.0 * s)],
-        [leftColumn.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor constant:round(30.0 * s)],
-        [leftColumn.widthAnchor constraintEqualToConstant:round(355.0 * s)]
-    ]];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [graphicsPanel.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:round(-20.0 * s)],
-        [graphicsPanel.centerYAnchor constraintEqualToAnchor:leftColumn.centerYAnchor],
-        [graphicsPanel.widthAnchor constraintEqualToConstant:round(355.0 * s)]
+        [leftColumn.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor constant:round(28.0 * s)],
+        [leftColumn.widthAnchor constraintEqualToConstant:round(355.0 * s)],
+        self.settingsDrawerTrailing,
+        [graphicsPanel.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor constant:round(22.0 * s)],
+        [graphicsPanel.widthAnchor constraintEqualToConstant:drawerW],
+        [settingsTab.widthAnchor constraintEqualToConstant:round(126.0 * s)],
+        [settingsTab.heightAnchor constraintEqualToConstant:round(34.0 * s)],
+        [settingsTab.centerYAnchor constraintEqualToAnchor:graphicsPanel.centerYAnchor],
+        [settingsTab.centerXAnchor constraintEqualToAnchor:graphicsPanel.leadingAnchor constant:round(-18.0 * s)]
     ]];
 
     [self refreshGameDetection];

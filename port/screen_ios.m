@@ -170,7 +170,7 @@ int c4_msaa_supported(int value) {
 }
 
 static int c4_msaa_default(void) {
-    return c4_msaa_supported(2) ? 2 : 0;
+    return 0;
 }
 
 int c4_msaa_setting(void) {
@@ -291,8 +291,54 @@ void port_start_settings(const char *user) { @autoreleasepool {
     }
     if (c4_read_res_v2(&bw, &bh)) {} set(@"Game Window Width", bw); set(@"Game Window Height", bh);
     set(@"Full Screen Mode", 1);
+    int msaa = c4_msaa_setting();
+    set(@"FullScreenAntialiasType", msaa);
+    set(@"FullScreenAntialiasQuality", 0);
+    port_log("settings: CaesarIV.ini FullScreenAntialiasType=%d FullScreenAntialiasQuality=0", msaa);
     NSMutableData *out = [NSMutableData dataWithBytes:"\xFF\xFE" length:2];
     [out appendData:[[[lines componentsJoinedByString:@"\r\n"] stringByAppendingString:@"\r\n"] dataUsingEncoding:NSUTF16LittleEndianStringEncoding]];
     [NSFileManager.defaultManager createDirectoryAtPath:mine.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     [out writeToFile:mine atomically:YES];
+
+    /* C4_IOS_SHADOW_512: 512x512 shadow map (4x manji GPU fillrate za senke na iPad A16) */
+    NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSArray<NSString *> *ncCandidates = @[
+        docsDir ? [docsDir stringByAppendingPathComponent:@"game/Data/NewConstants.txt"] : @"",
+        [@(user) stringByAppendingPathComponent:@"game/Data/NewConstants.txt"],
+        @"Data/NewConstants.txt",
+        @"game/Data/NewConstants.txt"
+    ];
+    NSString *ncPath = nil;
+    for (NSString *cand in ncCandidates) {
+        if (cand.length && [NSFileManager.defaultManager fileExistsAtPath:cand]) { ncPath = cand; break; }
+    }
+    if (ncPath) {
+        NSString *nc = [NSString stringWithContentsOfFile:ncPath encoding:NSISOLatin1StringEncoding error:nil];
+        if (nc) {
+            extern int c4_shadow_map_setting(void);
+            int sm = c4_shadow_map_setting();
+            NSString *smX = [NSString stringWithFormat:@"Shadow/MapSize/X;int;%d", sm];
+            NSString *smY = [NSString stringWithFormat:@"Shadow/MapSize/Y;int;%d", sm];
+            NSString *upd = [nc stringByReplacingOccurrencesOfString:@"Shadow/MapSize/X;int;1024" withString:smX];
+            upd = [upd stringByReplacingOccurrencesOfString:@"Shadow/MapSize/X;int;512" withString:smX];
+            upd = [upd stringByReplacingOccurrencesOfString:@"Shadow/MapSize/Y;int;1024" withString:smY];
+            upd = [upd stringByReplacingOccurrencesOfString:@"Shadow/MapSize/Y;int;512" withString:smY];
+            if (![upd isEqualToString:nc]) {
+                BOOL ok = [upd writeToFile:ncPath atomically:YES encoding:NSISOLatin1StringEncoding error:nil];
+                port_log("settings: NewConstants.txt (%s) Shadow/MapSize -> %dx%d (ok=%d)", ncPath.UTF8String, sm, sm, ok ? 1 : 0);
+            } else {
+                port_log("settings: NewConstants.txt (%s) Shadow/MapSize already %dx%d", ncPath.UTF8String, sm, sm);
+            }
+        }
+    } else {
+        port_log("settings: NewConstants.txt not found (docs=%s user=%s)", docsDir ? docsDir.UTF8String : "nil", user);
+    }
 } }
+
+void c4_ios_target_res(int *w, int *h) {
+    int bw = 0, bh = 0;
+    port_best_size(&bw, &bh);
+    c4_read_res_v2(&bw, &bh);
+    if (w) *w = bw;
+    if (h) *h = bh;
+}
